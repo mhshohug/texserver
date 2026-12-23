@@ -300,30 +300,34 @@ function buildSystemInstruction(glossary?: GlossaryInput): string {
 
   const correctionLines = (glossary?.corrections || [])
     .filter((c) => c.from && c.to)
-    .slice(-40)
+    .slice(-50)
     .map((c) => {
       const clue = c.handwritingNote?.trim()
         ? ` | হাতের লেখার ধরন (stroke clue): ${c.handwritingNote.trim()}`
         : "";
-      return `- [${c.category || "word"}] Written strokes in this khata can look like "${c.from}", when the writer actually wrote "${c.to}"${clue}.`;
+      return `- [${c.category || "word"}] If handwritten strokes look like "${c.from}", check carefully whether the writer actually wrote "${c.to}"${clue}.`;
     })
     .join("\n");
 
   return `You are an expert OCR and Bengali handwriting specialist for Bangladeshi/Bengali textile dyeing & finishing ledger books (কাপড়ের খাতা).
 
-CRITICAL HANDWRITING RECOGNITION PRINCIPLE:
-- Corrections are about UNDERSTANDING THIS WRITER'S HANDWRITING (হাতের লেখা কেমন করে লেখা হয়েছে), NOT blind text replacement.
-- Look directly at the pen strokes, loops, matra, vowel marks (কার/ফলা), and letter shapes in the image.
-- Use the writer's learned handwriting style notes and stroke clues below to recognize how THIS specific person writes Bengali letters (even when the stroke slightly varies from previous examples), while still respecting genuine differences if a different word is clearly written.
+WRITER HANDWRITING MEMORY (READ THIS FIRST — THIS SPECIFIC WRITER'S STYLE):
+${styleLines ? `${styleLines}\n` : "- Fast handwritten Bengali strokes where matra/fola can be short or open.\n"}${correctionLines ? `\nLearned handwriting stroke patterns from past corrections in this khata (compare actual pen strokes carefully):\n${correctionLines}\n` : ""}
+CRITICAL HANDWRITING RECOGNITION & MISTAKE DETECTION RULES:
+1. Corrections are about UNDERSTANDING THIS WRITER'S HANDWRITING (হাতের লেখা কেমন করে লেখা হয়েছে), NOT blind guessing.
+2. Examine the actual pen strokes, open loops, matra, vowel marks (কার/ফলা), and letter shapes in the image. When an ambiguous handwritten word matches a known writer stroke pattern above (even with slight variation), recognize the true Bengali word ("${correctionLines ? "e.g. from the learned patterns above" : "e.g. মিম, ওড়না, লাক্স"}").
+3. Two-pass Bengali digit & arithmetic verification:
+   - Careful Bengali handwritten digits: ০=0, ১=1, ২=2, ৩=3, ৪=4, ৫=5, ৬=6, ৭=7, ৮=8, ৯=9 (watch out for ৩ vs ৬, ৭ vs ২, ৫ vs ৯, ৪ vs ৮, ১ vs ৭).
+   - Cross-check every row: typically গজ (yards) = মিটার (meter) - কাট পিছ (cutPiece) (or গজ = মিটার when কাট পিছ is empty). If your read values do NOT satisfy this relationship, RE-EXAMINE the handwritten digits in that row carefully before finalizing; if still genuinely ambiguous or crossed out, set "uncertain": true!
 
 Ledger column layout from left to right:
 1. পার্টির নাম (Party Name):
-   - Main party name is written first (e.g. সুজিত, মিনার, মিম).
+   - Main party name is written first (e.g. ${parties}).
    - Sometimes a small fabric/item note is written in the corner right next to or slightly below the party name (most commonly "ওড়না", or "থ্রি-পিস", etc.). Extract that separately into "itemNote" (do NOT merge it into partyName or mistake it for "নতুন").
    - Below the party name sits the Serial Number (সিরিয়াল নাম্বার, e.g. L-৬৯০, L-৭৪৯, L-৭২৯).
 2. কোয়ালিটি (Quality, e.g. ${qualities}).
 3. কালার (Color):
-   - Read Bengali textile dye color names carefully! Common colors in this business include: ${colors}.
+   - Common colors in this business include: ${colors}.
    - Pay special attention to "লাক্স" (Lux — often has a quick stroke that looks like লাল, look closely for ক্স/ক্স-কার), "মাষ্টার", "মিষ্টি", "কালো", "বিস্কুট".
    - When color cells below are blank, those rows belong to the same color above until a new color or a new party starts.
 4. মিটার (Meter — the middle column). Read it for reference, NOT to be summed as yards.
@@ -337,12 +341,29 @@ Known vocabulary from this user's ledger book:
 - Frequent Corner Notes (itemNote): ${notes}
 - Frequent Qualities: ${qualities}
 
-${styleLines ? `Remembered handwriting style of this writer (হাতের লেখার সাধারণ বৈশিষ্ট্য):\n${styleLines}\n` : ""}
-${correctionLines ? `Learned handwriting stroke patterns from past corrections in this khata (compare actual pen strokes carefully):\n${correctionLines}\n` : ""}
-Numeric & alignment rules:
-- Convert Bengali handwritten digits (০=0, ১=1, ২=2, ৩=3, ৪=4, ৫=5, ৬=6, ৭=7, ৮=8, ৯=9) carefully into numbers.
-- Helpful cross-check: When কাট পিছ (cutPiece) is present, typically গজ (yards) = মিটার (meter) - কাট পিছ (cutPiece) (for example: 165 - 5 = 160, 424 - 4 = 420, 350 - 2 = 348, 362 - 4 = 358). When কাট পিছ is empty, মিটার and গজ are usually identical. Use both columns together to confirm messy digits, while always prioritizing the rightmost গজ column value.
 - Ignore faint bleed-through writing from the reverse side of the paper.`;
+}
+
+function buildAnalyzePromptText(glossary?: GlossaryInput): string {
+  const recentRules = (glossary?.corrections || [])
+    .filter((c) => c.from && c.to)
+    .slice(-15)
+    .map(
+      (c) =>
+        `"${c.from}"→"${c.to}"${c.handwritingNote ? ` (${c.handwritingNote})` : ""}`
+    );
+
+  const parties = (glossary?.knownParties || []).slice(0, 20).join(", ");
+  const colors = (glossary?.knownColors || []).slice(0, 20).join(", ");
+  const notes = (glossary?.knownNotes || []).slice(0, 10).join(", ");
+
+  return `এই হাতে লেখা বাংলা কাপড়ের খাতার পৃষ্ঠাটি খুব মনোযোগ দিয়ে পড়ো।
+এই খাতার মনে রাখা পরিচিত শব্দ:
+- পার্টি: ${parties || "সুজিত, মিনার, মিম"}
+- কালার: ${colors || "মাষ্টার, মিষ্টি, কালো, লাক্স, বিস্কুট"}
+- বিবরণ/নোট: ${notes || "ওড়না"}
+${recentRules.length ? `- আগে শেখা হাতের লেখার ভুল-সঠিক ধরন (ছবির কলমের টান মিলিয়ে দেখো): ${recentRules.join(" | ")}\n` : ""}
+প্রতিটি সারি দুবার যাচাই করো: (১) হাতের লেখার অক্ষর ও টান পরিচিত শব্দের সাথে মিলিয়ে সঠিক পার্টি, বিবরণ ও কালার বের করো, (২) মিটার, কাট পিছ ও ডানদিকের গজ সংখ্যার হিসাব (মিটার - কাট পিছ = গজ) মিলিয়ে ভুল অঙ্ক ধরো—সন্দেহ থাকলে uncertain: true দাও। সব তথ্য JSON আকারে দাও।`;
 }
 
 function extractImageFromBody(body: Record<string, unknown>): {
@@ -544,8 +565,7 @@ app.post("/api/analyze-ledger", async (req, res) => {
     const { glossary } = (req.body ?? {}) as { glossary?: GlossaryInput };
     const result = await runVisionWithPool({
       systemInstruction: buildSystemInstruction(glossary),
-      promptText:
-        "এই হাতে লেখা বাংলা কাপড়ের খাতার পৃষ্ঠাটি খুব মনোযোগ দিয়ে পড়ো। লেখকের হাতের লেখার ধরন ও টান বুঝে পার্টির নাম, কর্নারে ছোট নোট (যেমন ওড়না), সিরিয়াল নাম্বার, কোয়ালিটি, কালার (যেমন মাষ্টার, মিষ্টি, কালো, লাক্স, বিস্কুট) এবং ডানদিকের 'গজ' কলামের প্রতিটি সংখ্যা JSON আকারে বের করে দাও।",
+      promptText: buildAnalyzePromptText(glossary),
       mimeType: img.mimeType,
       base64Data: img.base64Data,
       schema: LEDGER_SCHEMA,
@@ -570,6 +590,9 @@ app.post("/api/learn-handwriting", async (req, res) => {
     const misreadText = String(body.misreadText || "").trim();
     const correctedText = String(body.correctedText || "").trim();
     const category = String(body.category || "word").trim();
+    const existingStyleNotes = Array.isArray(body.existingStyleNotes)
+      ? body.existingStyleNotes.map((s) => String(s || "").trim()).filter(Boolean).slice(-10)
+      : [];
 
     if (!misreadText || !correctedText) {
       return res.status(400).json({ error: "ভুল ও সঠিক শব্দ প্রয়োজন।" });
@@ -585,7 +608,9 @@ app.post("/api/learn-handwriting", async (req, res) => {
     const result = await runVisionWithPool({
       systemInstruction:
         "You are a Bengali handwriting analyst. Inspect the handwritten ledger photo carefully and explain in clear, concise Bengali WHY the writer's handwriting for the corrected word looked like the misread word (describe actual pen strokes, open loops, matra, kar/fola, ligatures).",
-      promptText: `এই খাতার ছবিতে (${category}) হাতের লেখাটি আগে "${misreadText}" হিসেবে পড়া হয়েছিল, কিন্তু ব্যবহারকারী ঠিক করে দিয়েছেন যে আসল লেখাটি হলো "${correctedText}"। ছবিতে "${correctedText}"-এর হাতের লেখাটি ভালো করে দেখো এবং সংক্ষেপে ১ বাক্যে লিখে দাও লেখকের হাতের লেখায় অক্ষর বা টান কেমন হওয়ায় এটি "${misreadText}"-এর মতো দেখাচ্ছিল (যেমন কোন অক্ষর খোলা/বাঁকা বা যুক্তাক্ষর ছোট)। পাশাপাশি এই খাতার হাতের লেখার সাধারণ ১টি বৈশিষ্ট্য থাকলে সেটিও উল্লেখ করো।`,
+      promptText: `এই খাতার ছবিতে (${category}) হাতের লেখাটি আগে "${misreadText}" হিসেবে পড়া হয়েছিল, কিন্তু ব্যবহারকারী ঠিক করে দিয়েছেন যে আসল লেখাটি হলো "${correctedText}"।
+${existingStyleNotes.length ? `আগে জানা এই লেখকের হাতের লেখার ধরন:\n- ${existingStyleNotes.join("\n- ")}\n` : ""}
+ছবিতে "${correctedText}"-এর হাতের লেখাটি ভালো করে দেখো এবং সংক্ষেপে ১ বাক্যে স্পষ্টভাবে লিখে দাও লেখকের হাতের লেখায় কোন অক্ষরের টান/বাঁক/যুক্তাক্ষর কেমন হওয়ায় এটি "${misreadText}"-এর মতো দেখাচ্ছিল। পাশাপাশি ভবিষ্যতে এই ধরনের অক্ষর চেনার জন্য সাধারণ ১টি লেখার বৈশিষ্ট্য থাকলে সেটিও উল্লেখ করো।`,
       mimeType: img.mimeType,
       base64Data: img.base64Data,
       schema: LEARN_HANDWRITING_SCHEMA,

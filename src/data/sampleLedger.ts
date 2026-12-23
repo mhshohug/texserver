@@ -35,13 +35,22 @@ export function normalizeAnalyzedLedger(
         colorName: c.colorName || "অজানা কালার",
         aiOriginalColor: c.colorName || "",
         aiHandwritingHint: c.handwritingHint || "",
-        rows: (c.rows || []).map((r) => ({
-          id: createId("row"),
-          meter: typeof r.meter === "number" ? r.meter : null,
-          cutPiece: typeof r.cutPiece === "number" ? r.cutPiece : null,
-          yards: Number.isFinite(r.yards) ? r.yards : 0,
-          uncertain: Boolean(r.uncertain),
-        })),
+        rows: (c.rows || []).map((r) => {
+          const meterVal = typeof r.meter === "number" ? r.meter : null;
+          const cutVal = typeof r.cutPiece === "number" ? r.cutPiece : null;
+          const yardsVal = Number.isFinite(r.yards) ? r.yards : 0;
+          const hasArithmeticMismatch =
+            meterVal !== null &&
+            (cutVal !== null ? meterVal - cutVal !== yardsVal : meterVal !== yardsVal);
+
+          return {
+            id: createId("row"),
+            meter: meterVal,
+            cutPiece: cutVal,
+            yards: yardsVal,
+            uncertain: Boolean(r.uncertain) || hasArithmeticMismatch,
+          };
+        }),
       })),
     })),
   };

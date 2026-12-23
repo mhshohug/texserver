@@ -104,10 +104,14 @@ export function mapFirebaseAuthError(error: unknown): string {
       return "ভিন্ন মেইল নির্বাচিত হয়েছে। অনুগ্রহ করে বর্তমান মেইল দিয়ে চেষ্টা করুন অথবা সাইন আউট করে নতুন মেইল দিন।";
     default: {
       const msg = error instanceof Error ? error.message : "";
-      if (msg.toLowerCase().includes("popup")) {
+      const lower = msg.toLowerCase();
+      if (lower.includes("access_denied") || lower.includes("verification")) {
+        return "নতুন Gmail টি Google OAuth টেস্টার তালিকায় যুক্ত না থাকায় Google লগইন ব্লক করেছে। Google Cloud Console > Audience (OAuth consent screen)-এ গিয়ে অ্যাপটি Publish করুন অথবা Test users-এ ওই Gmail যোগ করুন।";
+      }
+      if (lower.includes("popup")) {
         return "লগইন পপ-আপ খোলা যায়নি। পপ-আপ অনুমতি দিয়ে আবার চেষ্টা করুন।";
       }
-      return "লগইন সম্পন্ন হয়নি। অনুগ্রহ করে আপনার Google অ্যাকাউন্ট দিয়ে আবার চেষ্টা করুন।";
+      return "লগইন সম্পন্ন হয়নি। অন্য Gmail দিয়ে লগইন করতে Google Cloud Console-এ Test users-এ মেইলটি যোগ করুন বা অ্যাপটি Publish করুন।";
     }
   }
 }

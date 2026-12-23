@@ -176,6 +176,14 @@ function collectPendingCorrections(
   };
 }
 
+function normalizeKhataToken(value: string | undefined): string {
+  return (value || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/[:：।,.\-]+$/g, "")
+    .trim();
+}
+
 function applyLearnedCorrections(
   page: LedgerPage,
   glossary: LearningGlossary
@@ -184,26 +192,40 @@ function applyLearnedCorrections(
     category: GlossaryCategory,
     raw: string | undefined
   ): string => {
-    const trimmed = (raw || "").trim();
+    const trimmed = normalizeKhataToken(raw);
     if (!trimmed) return "";
     const match = glossary.corrections.find(
-      (c) => c.category === category && c.from.trim() === trimmed
+      (c) => c.category === category && normalizeKhataToken(c.from) === trimmed
     );
     return match ? match.to : trimmed;
   };
 
   return {
     ...page,
-    parties: page.parties.map((p) => ({
-      ...p,
-      partyName: findReplacement("party", p.partyName) || p.partyName,
-      itemNote: findReplacement("note", p.itemNote),
-      quality: findReplacement("quality", p.quality) || p.quality,
-      colors: p.colors.map((c) => ({
-        ...c,
-        colorName: findReplacement("color", c.colorName) || c.colorName,
-      })),
-    })),
+    parties: page.parties.map((p) => {
+      let rawParty = (p.partyName || "").trim();
+      let rawNote = (p.itemNote || "").trim();
+
+      // Separate accidental merged corner note like "মিম (ওড়না)" or "মিম (নতুন)"
+      const parenMatch = rawParty.match(/^(.+?)\s*[（(]([^()（）]+)[）)]\s*$/);
+      if (parenMatch) {
+        rawParty = parenMatch[1].trim();
+        if (!rawNote) {
+          rawNote = parenMatch[2].trim();
+        }
+      }
+
+      return {
+        ...p,
+        partyName: findReplacement("party", rawParty) || rawParty,
+        itemNote: findReplacement("note", rawNote),
+        quality: findReplacement("quality", p.quality) || p.quality,
+        colors: p.colors.map((c) => ({
+          ...c,
+          colorName: findReplacement("color", c.colorName) || c.colorName,
+        })),
+      };
+    }),
   };
 }
 
@@ -564,7 +586,8 @@ export default function App() {
       ruleId: string,
       category: GlossaryCategory,
       misreadText: string,
-      correctedText: string
+      correctedText: string,
+      existingStyleNotes: string[] = []
     ) => {
       if (!imageUrl || !misreadText || !correctedText) return;
       try {
@@ -574,12 +597,14 @@ export default function App() {
               category,
               misreadText,
               correctedText,
+              existingStyleNotes,
             }
           : {
               imageBase64: imageUrl,
               category,
               misreadText,
               correctedText,
+              existingStyleNotes,
             };
 
         const res = await fetch("/api/learn-handwriting", {
@@ -641,39 +666,53 @@ export default function App() {
 
       if (!isCorrection && !isNewWord) return;
 
-      const alreadyExists = glossary.corrections.some(
-        (c) => c.category === "party" && c.from === orig && c.to === value
+      const existingIdx = glossary.corrections.findIndex(
+        (c) => c.category === "party" && c.from === orig
       );
-      const newRuleId = createId("corr");
+      if (
+        isCorrection &&
+        existingIdx !== -1 &&
+        glossary.corrections[existingIdx].to === value &&
+        !isNewWord
+      ) {
+        return;
+      }
+
+      const ruleId =
+        existingIdx !== -1 ? glossary.corrections[existingIdx].id : createId("corr");
+
+      const nextCorrections = [...glossary.corrections];
+      if (isCorrection) {
+        if (existingIdx !== -1) {
+          nextCorrections[existingIdx] = {
+            ...nextCorrections[existingIdx],
+            to: value,
+            handwritingNote:
+              nextCorrections[existingIdx].handwritingNote ||
+              party.aiHandwritingHint?.trim() ||
+              undefined,
+            updatedAt: new Date().toISOString(),
+          };
+        } else {
+          nextCorrections.push({
+            id: ruleId,
+            category: "party",
+            from: orig,
+            to: value,
+            handwritingNote: party.aiHandwritingHint?.trim() || undefined,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
 
       const nextGlossary: LearningGlossary = {
         ...glossary,
         knownParties: isNewWord
           ? [...glossary.knownParties, value]
           : glossary.knownParties,
-        corrections:
-          isCorrection && !alreadyExists
-            ? [
-                ...glossary.corrections,
-                {
-                  id: newRuleId,
-                  category: "party",
-                  from: orig,
-                  to: value,
-                  handwritingNote: party.aiHandwritingHint?.trim() || undefined,
-                  updatedAt: new Date().toISOString(),
-                },
-              ]
-            : glossary.corrections,
+        corrections: nextCorrections,
       };
       setGlossary(nextGlossary);
-
-      updateActivePage((p) => ({
-        ...p,
-        parties: p.parties.map((pt) =>
-          pt.id === partyId ? { ...pt, aiOriginalParty: value } : pt
-        ),
-      }));
 
       showLearnedNotice(
         isCorrection
@@ -684,10 +723,11 @@ export default function App() {
       if (isCorrection && activePage.imageUrl) {
         void analyzeHandwritingCorrection(
           activePage.imageUrl,
-          newRuleId,
+          ruleId,
           "party",
           orig,
-          value
+          value,
+          glossary.handwritingStyleNotes || []
         );
       }
     } else if (field === "itemNote") {
@@ -697,39 +737,53 @@ export default function App() {
 
       if (!isCorrection && !isNewWord) return;
 
-      const alreadyExists = glossary.corrections.some(
-        (c) => c.category === "note" && c.from === orig && c.to === value
+      const existingIdx = glossary.corrections.findIndex(
+        (c) => c.category === "note" && c.from === orig
       );
-      const newRuleId = createId("corr");
+      if (
+        isCorrection &&
+        existingIdx !== -1 &&
+        glossary.corrections[existingIdx].to === value &&
+        !isNewWord
+      ) {
+        return;
+      }
+
+      const ruleId =
+        existingIdx !== -1 ? glossary.corrections[existingIdx].id : createId("corr");
+
+      const nextCorrections = [...glossary.corrections];
+      if (isCorrection) {
+        if (existingIdx !== -1) {
+          nextCorrections[existingIdx] = {
+            ...nextCorrections[existingIdx],
+            to: value,
+            handwritingNote:
+              nextCorrections[existingIdx].handwritingNote ||
+              party.aiHandwritingHint?.trim() ||
+              undefined,
+            updatedAt: new Date().toISOString(),
+          };
+        } else {
+          nextCorrections.push({
+            id: ruleId,
+            category: "note",
+            from: orig,
+            to: value,
+            handwritingNote: party.aiHandwritingHint?.trim() || undefined,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
 
       const nextGlossary: LearningGlossary = {
         ...glossary,
         knownNotes: isNewWord
           ? [...glossary.knownNotes, value]
           : glossary.knownNotes,
-        corrections:
-          isCorrection && !alreadyExists
-            ? [
-                ...glossary.corrections,
-                {
-                  id: newRuleId,
-                  category: "note",
-                  from: orig,
-                  to: value,
-                  handwritingNote: party.aiHandwritingHint?.trim() || undefined,
-                  updatedAt: new Date().toISOString(),
-                },
-              ]
-            : glossary.corrections,
+        corrections: nextCorrections,
       };
       setGlossary(nextGlossary);
-
-      updateActivePage((p) => ({
-        ...p,
-        parties: p.parties.map((pt) =>
-          pt.id === partyId ? { ...pt, aiOriginalNote: value } : pt
-        ),
-      }));
 
       showLearnedNotice(
         isCorrection
@@ -740,10 +794,11 @@ export default function App() {
       if (isCorrection && activePage.imageUrl) {
         void analyzeHandwritingCorrection(
           activePage.imageUrl,
-          newRuleId,
+          ruleId,
           "note",
           orig,
-          value
+          value,
+          glossary.handwritingStyleNotes || []
         );
       }
     } else if (field === "quality") {
@@ -771,46 +826,53 @@ export default function App() {
 
     if (!isCorrection && !isNewWord) return;
 
-    const alreadyExists = glossary.corrections.some(
-      (c) => c.category === "color" && c.from === orig && c.to === value
+    const existingIdx = glossary.corrections.findIndex(
+      (c) => c.category === "color" && c.from === orig
     );
-    const newRuleId = createId("corr");
+    if (
+      isCorrection &&
+      existingIdx !== -1 &&
+      glossary.corrections[existingIdx].to === value &&
+      !isNewWord
+    ) {
+      return;
+    }
+
+    const ruleId =
+      existingIdx !== -1 ? glossary.corrections[existingIdx].id : createId("corr");
+
+    const nextCorrections = [...glossary.corrections];
+    if (isCorrection) {
+      if (existingIdx !== -1) {
+        nextCorrections[existingIdx] = {
+          ...nextCorrections[existingIdx],
+          to: value,
+          handwritingNote:
+            nextCorrections[existingIdx].handwritingNote ||
+            color.aiHandwritingHint?.trim() ||
+            undefined,
+          updatedAt: new Date().toISOString(),
+        };
+      } else {
+        nextCorrections.push({
+          id: ruleId,
+          category: "color",
+          from: orig,
+          to: value,
+          handwritingNote: color.aiHandwritingHint?.trim() || undefined,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
 
     const nextGlossary: LearningGlossary = {
       ...glossary,
       knownColors: isNewWord
         ? [...glossary.knownColors, value]
         : glossary.knownColors,
-      corrections:
-        isCorrection && !alreadyExists
-          ? [
-              ...glossary.corrections,
-              {
-                id: newRuleId,
-                category: "color",
-                from: orig,
-                to: value,
-                handwritingNote: color.aiHandwritingHint?.trim() || undefined,
-                updatedAt: new Date().toISOString(),
-              },
-            ]
-          : glossary.corrections,
+      corrections: nextCorrections,
     };
     setGlossary(nextGlossary);
-
-    updateActivePage((p) => ({
-      ...p,
-      parties: p.parties.map((pt) =>
-        pt.id === partyId
-          ? {
-              ...pt,
-              colors: pt.colors.map((c) =>
-                c.id === colorId ? { ...c, aiOriginalColor: value } : c
-              ),
-            }
-          : pt
-      ),
-    }));
 
     showLearnedNotice(
       isCorrection
@@ -821,10 +883,11 @@ export default function App() {
     if (isCorrection && activePage.imageUrl) {
       void analyzeHandwritingCorrection(
         activePage.imageUrl,
-        newRuleId,
+        ruleId,
         "color",
         orig,
-        value
+        value,
+        glossary.handwritingStyleNotes || []
       );
     }
   };
@@ -1342,6 +1405,32 @@ export default function App() {
     to: string,
     handwritingNote?: string
   ) => {
+    const existingIdx = glossary.corrections.findIndex(
+      (c) => c.category === category && c.from.trim() === from.trim()
+    );
+    const ruleId =
+      existingIdx !== -1 ? glossary.corrections[existingIdx].id : createId("corr");
+
+    const nextCorrections = [...glossary.corrections];
+    if (existingIdx !== -1) {
+      nextCorrections[existingIdx] = {
+        ...nextCorrections[existingIdx],
+        to,
+        handwritingNote:
+          handwritingNote || nextCorrections[existingIdx].handwritingNote,
+        updatedAt: new Date().toISOString(),
+      };
+    } else {
+      nextCorrections.push({
+        id: ruleId,
+        category,
+        from,
+        to,
+        handwritingNote: handwritingNote || undefined,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
     const updated: LearningGlossary = {
       ...glossary,
       knownParties:
@@ -1360,20 +1449,21 @@ export default function App() {
         category === "quality" && !glossary.knownQualities.includes(to)
           ? [...glossary.knownQualities, to]
           : glossary.knownQualities,
-      corrections: [
-        ...glossary.corrections,
-        {
-          id: createId("corr"),
-          category,
-          from,
-          to,
-          handwritingNote: handwritingNote || undefined,
-          updatedAt: new Date().toISOString(),
-        },
-      ],
+      corrections: nextCorrections,
     };
     setGlossary(updated);
     showLearnedNotice(`শব্দকোষে যুক্ত হয়েছে: “${from}” → “${to}”`);
+
+    if (!handwritingNote && activePage.imageUrl) {
+      void analyzeHandwritingCorrection(
+        activePage.imageUrl,
+        ruleId,
+        category,
+        from,
+        to,
+        glossary.handwritingStyleNotes || []
+      );
+    }
   };
 
   const handleAddStyleNote = (note: string) => {
