@@ -164,6 +164,11 @@ const LEDGER_SCHEMA = {
       type: "string",
       description: "The date written at the top of the ledger page, e.g. ২৩-১২-২৬.",
     },
+    handwritingProfile: {
+      type: "string",
+      description:
+        "Brief 1-sentence Bengali note describing how the person writes on this page (stroke style, matra habits, ligature shapes).",
+    },
     parties: {
       type: "array",
       description: "Ordered list of parties on the ledger page.",
@@ -177,6 +182,10 @@ const LEDGER_SCHEMA = {
           itemNote: {
             type: "string",
             description: "Optional small side-note written beside/below the party name, such as ওড়না, থ্রি-পিস, শাড়ি, etc. Leave empty string if none.",
+          },
+          handwritingHint: {
+            type: "string",
+            description: "Brief Bengali observation of how this party name/note is handwritten (letter shapes/strokes).",
           },
           serialNumber: {
             type: "string",
@@ -195,6 +204,10 @@ const LEDGER_SCHEMA = {
                 colorName: {
                   type: "string",
                   description: "Color name from the third column (কালার), e.g. মাষ্টার, মিষ্টি, কালো, লাক্স, বিস্কুট.",
+                },
+                handwritingHint: {
+                  type: "string",
+                  description: "Brief Bengali observation of how this color word is handwritten on paper.",
                 },
                 rows: {
                   type: "array",
@@ -234,15 +247,34 @@ const LEDGER_SCHEMA = {
   required: ["date", "parties"],
 };
 
+const LEARN_HANDWRITING_SCHEMA = {
+  type: "object",
+  properties: {
+    handwritingNote: {
+      type: "string",
+      description:
+        "1 concise Bengali sentence explaining visually how the user wrote the corrected word in this khata photo (which Bengali letter shapes, matra, kar, or strokes made it look like the misread word).",
+    },
+    styleObservation: {
+      type: "string",
+      description:
+        "Optional 1 short Bengali observation about the writer's general handwriting habit visible on this page.",
+    },
+  },
+  required: ["handwritingNote"],
+};
+
 interface GlossaryInput {
   knownParties?: string[];
   knownColors?: string[];
   knownNotes?: string[];
   knownQualities?: string[];
+  handwritingStyleNotes?: string[];
   corrections?: Array<{
     category?: string;
     from?: string;
     to?: string;
+    handwritingNote?: string;
   }>;
 }
 
@@ -260,13 +292,29 @@ function buildSystemInstruction(glossary?: GlossaryInput): string {
     ? glossary.knownQualities.join(", ")
     : "৫০×৫০, ৬০×৮০, ৪০×৪০";
 
+  const styleLines = (glossary?.handwritingStyleNotes || [])
+    .filter((s) => s && s.trim())
+    .slice(-15)
+    .map((s) => `- ${s.trim()}`)
+    .join("\n");
+
   const correctionLines = (glossary?.corrections || [])
     .filter((c) => c.from && c.to)
     .slice(-40)
-    .map((c) => `- Handwriting often looks like "${c.from}" but the real Bengali word in this khata is "${c.to}" (${c.category || "word"}).`)
+    .map((c) => {
+      const clue = c.handwritingNote?.trim()
+        ? ` | হাতের লেখার ধরন (stroke clue): ${c.handwritingNote.trim()}`
+        : "";
+      return `- [${c.category || "word"}] Written strokes in this khata can look like "${c.from}", when the writer actually wrote "${c.to}"${clue}.`;
+    })
     .join("\n");
 
   return `You are an expert OCR and Bengali handwriting specialist for Bangladeshi/Bengali textile dyeing & finishing ledger books (কাপড়ের খাতা).
+
+CRITICAL HANDWRITING RECOGNITION PRINCIPLE:
+- Corrections are about UNDERSTANDING THIS WRITER'S HANDWRITING (হাতের লেখা কেমন করে লেখা হয়েছে), NOT blind text replacement.
+- Look directly at the pen strokes, loops, matra, vowel marks (কার/ফলা), and letter shapes in the image.
+- Use the writer's learned handwriting style notes and stroke clues below to recognize how THIS specific person writes Bengali letters (even when the stroke slightly varies from previous examples), while still respecting genuine differences if a different word is clearly written.
 
 Ledger column layout from left to right:
 1. পার্টির নাম (Party Name):
@@ -289,11 +337,182 @@ Known vocabulary from this user's ledger book:
 - Frequent Corner Notes (itemNote): ${notes}
 - Frequent Qualities: ${qualities}
 
-${correctionLines ? `Learned handwriting corrections from this specific user's khata (ALWAYS prioritize these when matching ambiguous strokes):\n${correctionLines}\n` : ""}
+${styleLines ? `Remembered handwriting style of this writer (হাতের লেখার সাধারণ বৈশিষ্ট্য):\n${styleLines}\n` : ""}
+${correctionLines ? `Learned handwriting stroke patterns from past corrections in this khata (compare actual pen strokes carefully):\n${correctionLines}\n` : ""}
 Numeric & alignment rules:
 - Convert Bengali handwritten digits (০=0, ১=1, ২=2, ৩=3, ৪=4, ৫=5, ৬=6, ৭=7, ৮=8, ৯=9) carefully into numbers.
 - Helpful cross-check: When কাট পিছ (cutPiece) is present, typically গজ (yards) = মিটার (meter) - কাট পিছ (cutPiece) (for example: 165 - 5 = 160, 424 - 4 = 420, 350 - 2 = 348, 362 - 4 = 358). When কাট পিছ is empty, মিটার and গজ are usually identical. Use both columns together to confirm messy digits, while always prioritizing the rightmost গজ column value.
 - Ignore faint bleed-through writing from the reverse side of the paper.`;
+}
+
+function extractImageFromBody(body: Record<string, unknown>): {
+  base64Data?: string;
+  mimeType: string;
+  error?: { status: number; message: string };
+} {
+  const { imageBase64, mimeType: reqMimeType, sampleAssetPath } = body ?? {};
+  let mimeType = "image/jpeg";
+
+  if (typeof sampleAssetPath === "string" && sampleAssetPath.startsWith("/assets/aistudio/")) {
+    const safeRelPath = path.normalize(sampleAssetPath).replace(/^(\.\.[/\\])+/, "");
+    const fullPath = path.resolve(process.cwd(), "public", safeRelPath.replace(/^\/+/, ""));
+    const allowedDir = path.resolve(process.cwd(), "public", "assets", "aistudio");
+    if (!fullPath.startsWith(allowedDir) || !fs.existsSync(fullPath)) {
+      return { mimeType, error: { status: 400, message: "নমুনা ছবিটি খুঁজে পাওয়া যায়নি।" } };
+    }
+    return {
+      base64Data: fs.readFileSync(fullPath).toString("base64"),
+      mimeType: fullPath.endsWith(".png") ? "image/png" : "image/jpeg",
+    };
+  }
+
+  if (typeof imageBase64 === "string" && imageBase64.length > 0) {
+    const dataUrlMatch = imageBase64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (dataUrlMatch) {
+      return { mimeType: dataUrlMatch[1], base64Data: dataUrlMatch[2] };
+    }
+    if (typeof reqMimeType === "string" && reqMimeType.startsWith("image/")) {
+      mimeType = reqMimeType;
+    }
+    return { mimeType, base64Data: imageBase64 };
+  }
+
+  return { mimeType, error: { status: 400, message: "অনুগ্রহ করে একটি বৈধ খাতার ছবি দিন।" } };
+}
+
+async function runVisionWithPool(params: {
+  systemInstruction: string;
+  promptText: string;
+  mimeType: string;
+  base64Data: string;
+  schema: Record<string, unknown>;
+}): Promise<{ ok: true; data: unknown } | { ok: false; status: number; error: string }> {
+  const apiKeys = collectApiKeys();
+  if (apiKeys.length === 0) {
+    return {
+      ok: false,
+      status: 500,
+      error:
+        "কোনো GEMINI_API_KEY কনফিগার করা নেই। Render বা Settings > Environment-এ GEMINI_API_KEY সেট করুন।",
+    };
+  }
+
+  const now = Date.now();
+  const orderedModels = buildOrderedModels(now);
+  const orderedKeyIndices = buildOrderedKeyIndices(apiKeys, now);
+
+  let lastStatus = 500;
+  let lastErrorMessage = "ছবি বিশ্লেষণ করতে সমস্যা হয়েছে।";
+  const triedPairs = new Set<string>();
+
+  // Iterate active/healthy model first across all available keys, then fallback to next model across keys
+  for (const modelConfig of orderedModels) {
+    for (const kIdx of orderedKeyIndices) {
+      const apiKey = apiKeys[kIdx];
+      const keyFp = getKeyFingerprint(apiKey);
+      const pairKey = `${keyFp}::${modelConfig.id}`;
+      if (triedPairs.has(pairKey)) continue;
+      triedPairs.add(pairKey);
+
+      try {
+        const client = getClientForKey(apiKey);
+        const interaction = await client.interactions.create({
+          model: modelConfig.id,
+          system_instruction: params.systemInstruction,
+          generation_config: {
+            thinking_level: modelConfig.thinkingLevel,
+          },
+          input: [
+            {
+              type: "image",
+              mime_type: params.mimeType,
+              data: params.base64Data,
+            },
+            {
+              type: "text",
+              text: params.promptText,
+            },
+          ],
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: params.schema,
+          },
+          store: false,
+        });
+
+        const rawText = interaction.output_text?.trim();
+        if (!rawText) {
+          lastStatus = 502;
+          lastErrorMessage = "ছবি থেকে তথ্য পড়া যায়নি।";
+          continue;
+        }
+
+        const parsed = JSON.parse(rawText);
+
+        // Promote this healthy, active model & key so subsequent requests start here immediately
+        preferredModelId = modelConfig.id;
+        preferredKeyIndex = kIdx;
+        modelCooldownUntil.delete(modelConfig.id);
+        keyCooldownUntil.delete(keyFp);
+        invalidKeyIds.delete(keyFp);
+
+        return { ok: true, data: parsed };
+      } catch (attemptErr: unknown) {
+        const { status, message } = getErrorStatusAndMessage(attemptErr);
+        lastStatus = status;
+        lastErrorMessage = message;
+
+        console.warn(
+          `[AI Pool] Attempt failed (model=${modelConfig.id}, keyIndex=${kIdx + 1}/${apiKeys.length}, status=${status}): ${message}`
+        );
+
+        if (status === 400 || status === 403) {
+          invalidKeyIds.add(keyFp);
+          continue;
+        }
+        if (status === 429) {
+          keyCooldownUntil.set(keyFp, Date.now() + KEY_COOLDOWN_MS);
+          continue;
+        }
+        if (status === 503 || status === 404) {
+          modelCooldownUntil.set(modelConfig.id, Date.now() + MODEL_COOLDOWN_MS);
+          break;
+        }
+      }
+    }
+  }
+
+  if (lastStatus === 403 || lastStatus === 400) {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        "সংযুক্ত কোনো Gemini API কী অনুমোদিত নয় বা মেয়াদোত্তীর্ণ হয়েছে। Render-এর Environment Variables পরীক্ষা করুন।",
+    };
+  }
+  if (lastStatus === 429) {
+    return {
+      ok: false,
+      status: 429,
+      error:
+        "সবগুলো API কী-এর অনুরোধের সীমা এই মুহূর্তে পূর্ণ হয়েছে। ১ মিনিট পর আবার চেষ্টা করুন অথবা নতুন API কী যোগ করুন।",
+    };
+  }
+  if (lastStatus === 503) {
+    return {
+      ok: false,
+      status: 503,
+      error:
+        "সবগুলো AI মডেলেই এই মুহূর্তে অতিরিক্ত চাপ রয়েছে। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।",
+    };
+  }
+
+  return {
+    ok: false,
+    status: 500,
+    error: `খাতার ছবি পড়তে সমস্যা হয়েছে: ${lastErrorMessage}`,
+  };
 }
 
 app.get("/api/ai-status", (_req, res) => {
@@ -315,163 +534,70 @@ app.get("/api/ai-status", (_req, res) => {
 
 app.post("/api/analyze-ledger", async (req, res) => {
   try {
-    const apiKeys = collectApiKeys();
-    if (apiKeys.length === 0) {
-      return res.status(500).json({
-        error:
-          "কোনো GEMINI_API_KEY কনফিগার করা নেই। Render বা Settings > Environment-এ GEMINI_API_KEY সেট করুন।",
+    const img = extractImageFromBody((req.body ?? {}) as Record<string, unknown>);
+    if (img.error || !img.base64Data) {
+      return res.status(img.error?.status || 400).json({
+        error: img.error?.message || "অনুগ্রহ করে একটি বৈধ খাতার ছবি দিন।",
       });
     }
 
-    let base64Data: string | undefined;
-    let mimeType = "image/jpeg";
-
-    const { imageBase64, mimeType: reqMimeType, sampleAssetPath, glossary } = req.body ?? {};
-
-    if (typeof sampleAssetPath === "string" && sampleAssetPath.startsWith("/assets/aistudio/")) {
-      const safeRelPath = path.normalize(sampleAssetPath).replace(/^(\.\.[/\\])+/, "");
-      const fullPath = path.resolve(process.cwd(), "public", safeRelPath.replace(/^\/+/, ""));
-      const allowedDir = path.resolve(process.cwd(), "public", "assets", "aistudio");
-      if (!fullPath.startsWith(allowedDir) || !fs.existsSync(fullPath)) {
-        return res.status(400).json({ error: "নমুনা ছবিটি খুঁজে পাওয়া যায়নি।" });
-      }
-      base64Data = fs.readFileSync(fullPath).toString("base64");
-      mimeType = fullPath.endsWith(".png") ? "image/png" : "image/jpeg";
-    } else if (typeof imageBase64 === "string" && imageBase64.length > 0) {
-      const dataUrlMatch = imageBase64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-      if (dataUrlMatch) {
-        mimeType = dataUrlMatch[1];
-        base64Data = dataUrlMatch[2];
-      } else {
-        base64Data = imageBase64;
-        if (typeof reqMimeType === "string" && reqMimeType.startsWith("image/")) {
-          mimeType = reqMimeType;
-        }
-      }
-    } else {
-      return res.status(400).json({ error: "অনুগ্রহ করে একটি বৈধ খাতার ছবি দিন।" });
-    }
-
-    const systemInstruction = buildSystemInstruction(glossary);
-    const now = Date.now();
-    const orderedModels = buildOrderedModels(now);
-    const orderedKeyIndices = buildOrderedKeyIndices(apiKeys, now);
-
-    let lastStatus = 500;
-    let lastErrorMessage = "ছবি বিশ্লেষণ করতে সমস্যা হয়েছে।";
-    const triedPairs = new Set<string>();
-
-    // Iterate active/healthy model first across all available keys, then fallback to next model across keys
-    for (const modelConfig of orderedModels) {
-      for (const kIdx of orderedKeyIndices) {
-        const apiKey = apiKeys[kIdx];
-        const keyFp = getKeyFingerprint(apiKey);
-        const pairKey = `${keyFp}::${modelConfig.id}`;
-        if (triedPairs.has(pairKey)) continue;
-        triedPairs.add(pairKey);
-
-        try {
-          const client = getClientForKey(apiKey);
-          const interaction = await client.interactions.create({
-            model: modelConfig.id,
-            system_instruction: systemInstruction,
-            generation_config: {
-              thinking_level: modelConfig.thinkingLevel,
-            },
-            input: [
-              {
-                type: "image",
-                mime_type: mimeType,
-                data: base64Data,
-              },
-              {
-                type: "text",
-                text: "এই হাতে লেখা বাংলা কাপড়ের খাতার পৃষ্ঠাটি খুব মনোযোগ দিয়ে পড়ো। পার্টির নাম, কর্নারে ছোট নোট (যেমন ওড়না), সিরিয়াল নাম্বার, কোয়ালিটি, কালার (যেমন মাষ্টার, মিষ্টি, কালো, লাক্স, বিস্কুট) এবং ডানদিকের 'গজ' কলামের প্রতিটি সংখ্যা JSON আকারে বের করে দাও।",
-              },
-            ],
-            response_format: {
-              type: "text",
-              mime_type: "application/json",
-              schema: LEDGER_SCHEMA,
-            },
-            store: false,
-          });
-
-          const rawText = interaction.output_text?.trim();
-          if (!rawText) {
-            lastStatus = 502;
-            lastErrorMessage = "ছবি থেকে তথ্য পড়া যায়নি।";
-            continue;
-          }
-
-          const parsed = JSON.parse(rawText);
-
-          // Promote this healthy, active model & key so subsequent requests start here immediately
-          preferredModelId = modelConfig.id;
-          preferredKeyIndex = kIdx;
-          modelCooldownUntil.delete(modelConfig.id);
-          keyCooldownUntil.delete(keyFp);
-          invalidKeyIds.delete(keyFp);
-
-          return res.json(parsed);
-        } catch (attemptErr: unknown) {
-          const { status, message } = getErrorStatusAndMessage(attemptErr);
-          lastStatus = status;
-          lastErrorMessage = message;
-
-          console.warn(
-            `[AI Pool] Attempt failed (model=${modelConfig.id}, keyIndex=${kIdx + 1}/${apiKeys.length}, status=${status}): ${message}`
-          );
-
-          if (status === 400 || status === 403) {
-            // Specific key is invalid/denied -> mark key invalid and try remaining keys for the same active model
-            invalidKeyIds.add(keyFp);
-            continue;
-          }
-
-          if (status === 429) {
-            // Rate-limit on this API key -> cool down this key and try next key with the same active model
-            keyCooldownUntil.set(keyFp, Date.now() + KEY_COOLDOWN_MS);
-            continue;
-          }
-
-          if (status === 503 || status === 404) {
-            // Model overloaded / unavailable globally -> cool down this model and immediately switch to next model!
-            modelCooldownUntil.set(modelConfig.id, Date.now() + MODEL_COOLDOWN_MS);
-            break;
-          }
-        }
-      }
-    }
-
-    if (lastStatus === 403 || lastStatus === 400) {
-      return res.status(403).json({
-        error:
-          "সংযুক্ত কোনো Gemini API কী অনুমোদিত নয় বা মেয়াদোত্তীর্ণ হয়েছে। Render-এর Environment Variables পরীক্ষা করুন।",
-      });
-    }
-    if (lastStatus === 429) {
-      return res.status(429).json({
-        error:
-          "সবগুলো API কী-এর অনুরোধের সীমা এই মুহূর্তে পূর্ণ হয়েছে। ১ মিনিট পর আবার চেষ্টা করুন অথবা নতুন API কী যোগ করুন।",
-      });
-    }
-    if (lastStatus === 503) {
-      return res.status(503).json({
-        error:
-          "সবগুলো AI মডেলেই এই মুহূর্তে অতিরিক্ত চাপ রয়েছে। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।",
-      });
-    }
-
-    return res.status(500).json({
-      error: `খাতার ছবি পড়তে সমস্যা হয়েছে: ${lastErrorMessage}`,
+    const { glossary } = (req.body ?? {}) as { glossary?: GlossaryInput };
+    const result = await runVisionWithPool({
+      systemInstruction: buildSystemInstruction(glossary),
+      promptText:
+        "এই হাতে লেখা বাংলা কাপড়ের খাতার পৃষ্ঠাটি খুব মনোযোগ দিয়ে পড়ো। লেখকের হাতের লেখার ধরন ও টান বুঝে পার্টির নাম, কর্নারে ছোট নোট (যেমন ওড়না), সিরিয়াল নাম্বার, কোয়ালিটি, কালার (যেমন মাষ্টার, মিষ্টি, কালো, লাক্স, বিস্কুট) এবং ডানদিকের 'গজ' কলামের প্রতিটি সংখ্যা JSON আকারে বের করে দাও।",
+      mimeType: img.mimeType,
+      base64Data: img.base64Data,
+      schema: LEDGER_SCHEMA,
     });
+
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json(result.data);
   } catch (err: unknown) {
     console.error("Ledger analysis error:", err);
     const message = err instanceof Error ? err.message : "ছবি বিশ্লেষণ করতে সমস্যা হয়েছে।";
     return res.status(500).json({
       error: `খাতার ছবি পড়তে সমস্যা হয়েছে: ${message}`,
     });
+  }
+});
+
+app.post("/api/learn-handwriting", async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const misreadText = String(body.misreadText || "").trim();
+    const correctedText = String(body.correctedText || "").trim();
+    const category = String(body.category || "word").trim();
+
+    if (!misreadText || !correctedText) {
+      return res.status(400).json({ error: "ভুল ও সঠিক শব্দ প্রয়োজন।" });
+    }
+
+    const img = extractImageFromBody(body);
+    if (img.error || !img.base64Data) {
+      return res.status(img.error?.status || 400).json({
+        error: img.error?.message || "ছবি পাওয়া যায়নি।",
+      });
+    }
+
+    const result = await runVisionWithPool({
+      systemInstruction:
+        "You are a Bengali handwriting analyst. Inspect the handwritten ledger photo carefully and explain in clear, concise Bengali WHY the writer's handwriting for the corrected word looked like the misread word (describe actual pen strokes, open loops, matra, kar/fola, ligatures).",
+      promptText: `এই খাতার ছবিতে (${category}) হাতের লেখাটি আগে "${misreadText}" হিসেবে পড়া হয়েছিল, কিন্তু ব্যবহারকারী ঠিক করে দিয়েছেন যে আসল লেখাটি হলো "${correctedText}"। ছবিতে "${correctedText}"-এর হাতের লেখাটি ভালো করে দেখো এবং সংক্ষেপে ১ বাক্যে লিখে দাও লেখকের হাতের লেখায় অক্ষর বা টান কেমন হওয়ায় এটি "${misreadText}"-এর মতো দেখাচ্ছিল (যেমন কোন অক্ষর খোলা/বাঁকা বা যুক্তাক্ষর ছোট)। পাশাপাশি এই খাতার হাতের লেখার সাধারণ ১টি বৈশিষ্ট্য থাকলে সেটিও উল্লেখ করো।`,
+      mimeType: img.mimeType,
+      base64Data: img.base64Data,
+      schema: LEARN_HANDWRITING_SCHEMA,
+    });
+
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json(result.data);
+  } catch (err: unknown) {
+    console.error("Handwriting learn error:", err);
+    return res.status(500).json({ error: "হাতের লেখার ধরন বিশ্লেষণ করা যায়নি।" });
   }
 });
 

@@ -20,10 +20,12 @@ export function normalizeAnalyzedLedger(
     imageUrl,
     isSample: false,
     createdAt: new Date().toISOString(),
+    handwritingProfile: data.handwritingProfile || "",
     parties: (data.parties || []).map((p) => ({
       id: createId("party"),
       partyName: p.partyName || "অজানা পার্টি",
       aiOriginalParty: p.partyName || "",
+      aiHandwritingHint: p.handwritingHint || "",
       itemNote: p.itemNote || "",
       aiOriginalNote: p.itemNote || "",
       serialNumber: p.serialNumber || "",
@@ -32,6 +34,7 @@ export function normalizeAnalyzedLedger(
         id: createId("color"),
         colorName: c.colorName || "অজানা কালার",
         aiOriginalColor: c.colorName || "",
+        aiHandwritingHint: c.handwritingHint || "",
         rows: (c.rows || []).map((r) => ({
           id: createId("row"),
           meter: typeof r.meter === "number" ? r.meter : null,
@@ -49,12 +52,16 @@ export const DEFAULT_GLOSSARY: LearningGlossary = {
   knownColors: ["মাষ্টার", "মিষ্টি", "কালো", "লাক্স", "বিস্কুট"],
   knownNotes: ["ওড়না"],
   knownQualities: ["৫০×৫০", "৬০×৮০"],
+  handwritingStyleNotes: [
+    "দ্রুত হাতে লেখায় মাত্রা ও ফলা ছোট থাকে; ম-এর উপরের অংশ খোলা থাকায় ল বা প-এর মতো দেখাতে পারে",
+  ],
   corrections: [
     {
       id: "corr_mim",
       category: "party",
       from: "লিপন",
       to: "মিম",
+      handwritingNote: "ম-এর গোল অংশ খোলা ও ই-কার বাঁকা টানে লেখায় দেখতে লিপন-এর মতো লাগে",
       updatedAt: "2026-12-23T10:22:48.000Z",
     },
     {
@@ -62,6 +69,7 @@ export const DEFAULT_GLOSSARY: LearningGlossary = {
       category: "note",
       from: "নতুন",
       to: "ওড়না",
+      handwritingNote: "পার্টির নামের পাশে ছোট করে দ্রুত টানে ও-ড়-না লেখা হয়",
       updatedAt: "2026-12-23T10:22:48.000Z",
     },
     {
@@ -69,6 +77,7 @@ export const DEFAULT_GLOSSARY: LearningGlossary = {
       category: "color",
       from: "লাল",
       to: "লাক্স",
+      handwritingNote: "লা-এর পরের ক্স যুক্তাক্ষর ছোট এক টানে লেখায় ল-এর মতো দেখায়",
       updatedAt: "2026-12-23T10:22:48.000Z",
     },
   ],

@@ -92,7 +92,7 @@ const LEDGER_HEADERS = [
   "পৃষ্ঠা আইডি",
 ];
 
-const GLOSSARY_HEADERS = ["ধরন", "ভুল লেখা", "সঠিক লেখা", "তারিখ"];
+const GLOSSARY_HEADERS = ["ধরন", "ভুল লেখা", "সঠিক লেখা", "হাতের লেখার ধরন", "তারিখ"];
 
 async function ensureTabsAndHeaders(
   accessToken: string,
@@ -155,7 +155,7 @@ async function ensureTabsAndHeaders(
 
   const glossaryCheck = await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GLOSSARY_TAB}!A1:D1`
+      `${GLOSSARY_TAB}!A1:E1`
     )}`,
     accessToken
   );
@@ -164,7 +164,7 @@ async function ensureTabsAndHeaders(
     if (!data.values || data.values.length === 0) {
       await googleFetch(
         `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-          `${GLOSSARY_TAB}!A1:D1`
+          `${GLOSSARY_TAB}!A1:E1`
         )}?valueInputOption=USER_ENTERED`,
         accessToken,
         {
@@ -371,25 +371,31 @@ export async function syncCorrectionsToSheet(
       rule.category,
       rule.from,
       rule.to,
+      rule.handwritingNote || "",
       rule.updatedAt || new Date().toISOString(),
     ]);
   }
+  for (const style of glossary.handwritingStyleNotes || []) {
+    if (style.trim()) {
+      rows.push(["handwriting_style", "", style.trim(), "", ""]);
+    }
+  }
   for (const p of glossary.knownParties) {
-    rows.push(["known_party", "", p, ""]);
+    rows.push(["known_party", "", p, "", ""]);
   }
   for (const c of glossary.knownColors) {
-    rows.push(["known_color", "", c, ""]);
+    rows.push(["known_color", "", c, "", ""]);
   }
   for (const n of glossary.knownNotes) {
-    rows.push(["known_note", "", n, ""]);
+    rows.push(["known_note", "", n, "", ""]);
   }
   for (const q of glossary.knownQualities) {
-    rows.push(["known_quality", "", q, ""]);
+    rows.push(["known_quality", "", q, "", ""]);
   }
 
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GLOSSARY_TAB}!A1:D`
+      `${GLOSSARY_TAB}!A1:E`
     )}:clear`,
     accessToken,
     { method: "POST" }
@@ -397,7 +403,7 @@ export async function syncCorrectionsToSheet(
 
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GLOSSARY_TAB}!A1:D${rows.length}`
+      `${GLOSSARY_TAB}!A1:E${rows.length}`
     )}?valueInputOption=USER_ENTERED`,
     accessToken,
     {
@@ -413,7 +419,7 @@ export async function fetchGlossaryFromSheet(
 ): Promise<Partial<LearningGlossary> | null> {
   const res = await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GLOSSARY_TAB}!A2:D`
+      `${GLOSSARY_TAB}!A2:E`
     )}`,
     accessToken
   );
@@ -427,16 +433,20 @@ export async function fetchGlossaryFromSheet(
   const knownColors: string[] = [];
   const knownNotes: string[] = [];
   const knownQualities: string[] = [];
+  const handwritingStyleNotes: string[] = [];
 
   rawRows.forEach((cells, idx) => {
     const kind = (cells[0] || "").trim();
     const fromVal = (cells[1] || "").trim();
     const toVal = (cells[2] || "").trim();
-    const updatedAt = (cells[3] || "").trim();
+    const col4 = (cells[3] || "").trim();
+    const col5 = (cells[4] || "").trim();
 
     if (!toVal) return;
 
-    if (kind === "known_party") {
+    if (kind === "handwriting_style") {
+      if (!handwritingStyleNotes.includes(toVal)) handwritingStyleNotes.push(toVal);
+    } else if (kind === "known_party") {
       if (!knownParties.includes(toVal)) knownParties.push(toVal);
     } else if (kind === "known_color") {
       if (!knownColors.includes(toVal)) knownColors.push(toVal);
@@ -448,11 +458,17 @@ export async function fetchGlossaryFromSheet(
       (kind === "party" || kind === "color" || kind === "note" || kind === "quality") &&
       fromVal
     ) {
+      // Support both 4-column legacy rows (col4=ISO timestamp) and 5-column rows (col4=handwritingNote, col5=ISO timestamp)
+      const isLegacyTimestamp = /^\d{4}-\d{2}-\d{2}T/.test(col4) && !col5;
+      const handwritingNote = isLegacyTimestamp ? "" : col4;
+      const updatedAt = isLegacyTimestamp ? col4 : col5;
+
       corrections.push({
         id: `sheet_corr_${idx}_${toEnglishDigits(toVal)}`,
         category: kind as GlossaryCategory,
         from: fromVal,
         to: toVal,
+        handwritingNote: handwritingNote || undefined,
         updatedAt,
       });
     }
@@ -463,6 +479,7 @@ export async function fetchGlossaryFromSheet(
     knownColors,
     knownNotes,
     knownQualities,
+    handwritingStyleNotes,
     corrections,
   };
 }

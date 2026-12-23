@@ -12,6 +12,7 @@ export interface LedgerColorGroup {
   id: string;
   colorName: string;
   aiOriginalColor?: string;
+  aiHandwritingHint?: string;
   rows: LedgerRow[];
 }
 
@@ -19,6 +20,7 @@ export interface LedgerParty {
   id: string;
   partyName: string;
   aiOriginalParty?: string;
+  aiHandwritingHint?: string;
   itemNote?: string;
   aiOriginalNote?: string;
   serialNumber: string;
@@ -34,18 +36,22 @@ export interface LedgerPage {
   isSample?: boolean;
   savedToSheetAt?: string;
   createdAt: string;
+  handwritingProfile?: string;
   parties: LedgerParty[];
 }
 
 export interface AnalyzedLedgerResponse {
   date: string;
+  handwritingProfile?: string;
   parties: Array<{
     partyName: string;
     itemNote?: string;
+    handwritingHint?: string;
     serialNumber: string;
     quality: string;
     colors: Array<{
       colorName: string;
+      handwritingHint?: string;
       rows: Array<{
         meter?: number | null;
         cutPiece?: number | null;
@@ -63,6 +69,7 @@ export interface CorrectionRule {
   category: GlossaryCategory;
   from: string;
   to: string;
+  handwritingNote?: string;
   updatedAt: string;
 }
 
@@ -71,6 +78,7 @@ export interface LearningGlossary {
   knownColors: string[];
   knownNotes: string[];
   knownQualities: string[];
+  handwritingStyleNotes?: string[];
   corrections: CorrectionRule[];
 }
 
