@@ -466,3 +466,81 @@ export async function fetchGlossaryFromSheet(
     corrections,
   };
 }
+
+async function getTabSheetId(
+  accessToken: string,
+  spreadsheetId: string,
+  tabTitle: string
+): Promise<number | null> {
+  const res = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(sheetId,title)`,
+    accessToken
+  );
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>;
+  };
+  const match = (data.sheets || []).find(
+    (s) => s.properties?.title === tabTitle
+  );
+  return typeof match?.properties?.sheetId === "number"
+    ? match.properties.sheetId
+    : null;
+}
+
+export async function deleteSheetRowsByIndices(
+  accessToken: string,
+  spreadsheetId: string,
+  rowIndices: number[]
+): Promise<number> {
+  const validSorted = Array.from(
+    new Set(rowIndices.filter((n) => Number.isInteger(n) && n >= 2))
+  ).sort((a, b) => b - a);
+
+  if (validSorted.length === 0) return 0;
+
+  const sheetId = await getTabSheetId(accessToken, spreadsheetId, LEDGER_TAB);
+  if (sheetId === null) {
+    throw new Error(`Google Sheet-এ "${LEDGER_TAB}" ট্যাবটি পাওয়া যায়নি।`);
+  }
+
+  const requests = validSorted.map((rowIndex) => ({
+    deleteDimension: {
+      range: {
+        sheetId,
+        dimension: "ROWS",
+        startIndex: rowIndex - 1,
+        endIndex: rowIndex,
+      },
+    },
+  }));
+
+  const res = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+    accessToken,
+    {
+      method: "POST",
+      body: JSON.stringify({ requests }),
+    }
+  );
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Google Sheet থেকে সারি মুছে ফেলা যায়নি: ${errText}`);
+  }
+
+  return validSorted.length;
+}
+
+export async function deleteSheetRowsByPageId(
+  accessToken: string,
+  spreadsheetId: string,
+  pageId: string
+): Promise<number> {
+  const records = await fetchLedgerRecordsFromSheet(accessToken, spreadsheetId);
+  const matchingIndices = records
+    .filter((r) => r.pageId === pageId)
+    .map((r) => r.rowIndex);
+  return deleteSheetRowsByIndices(accessToken, spreadsheetId, matchingIndices);
+}
+

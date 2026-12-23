@@ -11,6 +11,7 @@ import {
   Plus,
 } from "lucide-react";
 import { TopBar, type AppView } from "./components/TopBar";
+import { MobileBottomNav } from "./components/MobileBottomNav";
 import { SummaryStrip } from "./components/SummaryStrip";
 import { ImageViewerPane } from "./components/ImageViewerPane";
 import { PartyCard } from "./components/PartyCard";
@@ -18,7 +19,9 @@ import { UploadModal } from "./components/UploadModal";
 import { SavedLedgersView } from "./components/SavedLedgersView";
 import { ConnectGoogleScreen } from "./components/ConnectGoogleScreen";
 import { ConfirmSheetModal } from "./components/ConfirmSheetModal";
+import { ConfirmActionModal } from "./components/ConfirmActionModal";
 import { SheetSearchView } from "./components/SheetSearchView";
+import { GlossaryView } from "./components/GlossaryView";
 import {
   DEFAULT_GLOSSARY,
   SAMPLE_LEDGER_PAGE,
@@ -56,6 +59,8 @@ import {
   SPREADSHEET_TITLE,
   UnauthorizedWorkspaceError,
   appendLedgerPageToSheet,
+  deleteSheetRowsByIndices,
+  deleteSheetRowsByPageId,
   fetchGlossaryFromSheet,
   fetchLedgerRecordsFromSheet,
   findOrCreateLedgerSpreadsheet,
@@ -157,6 +162,37 @@ function collectPendingCorrections(
   };
 }
 
+function applyLearnedCorrections(
+  page: LedgerPage,
+  glossary: LearningGlossary
+): LedgerPage {
+  const findReplacement = (
+    category: GlossaryCategory,
+    raw: string | undefined
+  ): string => {
+    const trimmed = (raw || "").trim();
+    if (!trimmed) return "";
+    const match = glossary.corrections.find(
+      (c) => c.category === category && c.from.trim() === trimmed
+    );
+    return match ? match.to : trimmed;
+  };
+
+  return {
+    ...page,
+    parties: page.parties.map((p) => ({
+      ...p,
+      partyName: findReplacement("party", p.partyName) || p.partyName,
+      itemNote: findReplacement("note", p.itemNote),
+      quality: findReplacement("quality", p.quality) || p.quality,
+      colors: p.colors.map((c) => ({
+        ...c,
+        colorName: findReplacement("color", c.colorName) || c.colorName,
+      })),
+    })),
+  };
+}
+
 function countNewCorrections(
   page: LedgerPage,
   glossary: LearningGlossary
@@ -164,6 +200,22 @@ function countNewCorrections(
   const updated = collectPendingCorrections(page, glossary);
   return Math.max(0, updated.corrections.length - glossary.corrections.length);
 }
+
+type PendingAction =
+  | {
+      type: "delete_records";
+      records: SheetLedgerRecord[];
+      summaryLabel: string;
+    }
+  | {
+      type: "delete_page";
+      pageId: string;
+      pageTitle: string;
+    }
+  | {
+      type: "sync_glossary";
+      glossaryToSave: LearningGlossary;
+    };
 
 export default function App() {
   // Google Auth state
@@ -185,6 +237,8 @@ export default function App() {
   const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
   const [isSavingToSheet, setIsSavingToSheet] = useState(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const [isProcessingAction, setIsProcessingAction] = useState(false);
 
   // Local Ledger & AI Learning Glossary state
   const [pages, setPages] = useState<LedgerPage[]>(loadInitialPages);
@@ -212,6 +266,7 @@ export default function App() {
   });
 
   const [activeView, setActiveView] = useState<AppView>("workspace");
+  const [mobilePane, setMobilePane] = useState<"ledger" | "photo">("ledger");
   const [searchQuery, setSearchQuery] = useState("");
   const [copied, setCopied] = useState(false);
 
@@ -443,19 +498,6 @@ export default function App() {
     );
   };
 
-  const persistGlossarySilently = useCallback(
-    (nextGlossary: LearningGlossary) => {
-      if (token && spreadsheetId) {
-        void syncCorrectionsToSheet(token, spreadsheetId, nextGlossary).catch(
-          () => {
-            // Will sync on next manual save if transient error
-          }
-        );
-      }
-    },
-    [token, spreadsheetId]
-  );
-
   const handleLearnPartyField = (
     partyId: string,
     field: "partyName" | "itemNote" | "quality"
@@ -496,7 +538,6 @@ export default function App() {
             : glossary.corrections,
       };
       setGlossary(nextGlossary);
-      persistGlossarySilently(nextGlossary);
 
       updateActivePage((p) => ({
         ...p,
@@ -540,7 +581,6 @@ export default function App() {
             : glossary.corrections,
       };
       setGlossary(nextGlossary);
-      persistGlossarySilently(nextGlossary);
 
       updateActivePage((p) => ({
         ...p,
@@ -561,7 +601,6 @@ export default function App() {
         knownQualities: [...glossary.knownQualities, value],
       };
       setGlossary(nextGlossary);
-      persistGlossarySilently(nextGlossary);
       showLearnedNotice(`কোয়ালিটি “${value}” শব্দকোষে যুক্ত হয়েছে`);
     }
   };
@@ -603,7 +642,6 @@ export default function App() {
           : glossary.corrections,
     };
     setGlossary(nextGlossary);
-    persistGlossarySilently(nextGlossary);
 
     updateActivePage((p) => ({
       ...p,
@@ -855,14 +893,16 @@ export default function App() {
         throw new Error(result.error || "ছবি পড়তে সমস্যা হয়েছে।");
       }
       const cleanName = fileName.replace(/\.[^.]+$/, "");
-      const newPage = normalizeAnalyzedLedger(
+      const rawPage = normalizeAnalyzedLedger(
         result as AnalyzedLedgerResponse,
         dataUrl,
         result.date ? `খাতা · ${result.date}` : cleanName || "নতুন খাতা"
       );
+      const newPage = applyLearnedCorrections(rawPage, glossary);
       setPages((prev) => [newPage, ...prev]);
       setActivePageId(newPage.id);
       setActiveView("workspace");
+      setMobilePane("ledger");
       setUploadOpen(false);
     } catch (err: unknown) {
       setScanError(
@@ -892,11 +932,12 @@ export default function App() {
       if (!response.ok) {
         throw new Error(result.error || "ছবি পড়তে সমস্যা হয়েছে।");
       }
-      const normalized = normalizeAnalyzedLedger(
+      const rawNormalized = normalizeAnalyzedLedger(
         result as AnalyzedLedgerResponse,
         activePage.imageUrl,
         activePage.title
       );
+      const normalized = applyLearnedCorrections(rawNormalized, glossary);
       updateActivePage((p) => ({
         ...p,
         date: normalized.date || p.date,
@@ -911,6 +952,37 @@ export default function App() {
     }
   };
 
+  const ensureSheetReady = async (): Promise<{
+    accessToken: string;
+    sheetId: string;
+    sheetUrl: string;
+  }> => {
+    if (!token || !user) {
+      throw new UnauthorizedWorkspaceError();
+    }
+    let savedSheetId = spreadsheetId;
+    if (!savedSheetId) {
+      try {
+        savedSheetId = localStorage.getItem(getUserSheetStorageKey(user.uid));
+      } catch {
+        savedSheetId = null;
+      }
+    }
+    const sheet = await findOrCreateLedgerSpreadsheet(token, savedSheetId);
+    setSpreadsheetId(sheet.spreadsheetId);
+    setSpreadsheetUrl(sheet.spreadsheetUrl);
+    try {
+      localStorage.setItem(getUserSheetStorageKey(user.uid), sheet.spreadsheetId);
+    } catch {
+      // Ignore
+    }
+    return {
+      accessToken: token,
+      sheetId: sheet.spreadsheetId,
+      sheetUrl: sheet.spreadsheetUrl,
+    };
+  };
+
   const handleConfirmSaveToSheet = async () => {
     if (!token || !user) {
       setConfirmSaveOpen(false);
@@ -923,41 +995,19 @@ export default function App() {
     setSaveSuccessMsg(null);
 
     try {
-      let savedSheetId = spreadsheetId;
-      if (!savedSheetId) {
-        try {
-          savedSheetId = localStorage.getItem(getUserSheetStorageKey(user.uid));
-        } catch {
-          savedSheetId = null;
-        }
-      }
-
-      const sheet = await findOrCreateLedgerSpreadsheet(token, savedSheetId);
-      setSpreadsheetId(sheet.spreadsheetId);
-      setSpreadsheetUrl(sheet.spreadsheetUrl);
-      try {
-        localStorage.setItem(
-          getUserSheetStorageKey(user.uid),
-          sheet.spreadsheetId
-        );
-      } catch {
-        // Ignore
-      }
+      const { accessToken, sheetId } = await ensureSheetReady();
 
       const updatedGlossary = collectPendingCorrections(activePage, glossary);
       setGlossary(updatedGlossary);
 
       const addedCount = await appendLedgerPageToSheet(
-        token,
-        sheet.spreadsheetId,
+        accessToken,
+        sheetId,
         activePage
       );
-      await syncCorrectionsToSheet(token, sheet.spreadsheetId, updatedGlossary);
+      await syncCorrectionsToSheet(accessToken, sheetId, updatedGlossary);
 
-      const refreshed = await fetchLedgerRecordsFromSheet(
-        token,
-        sheet.spreadsheetId
-      );
+      const refreshed = await fetchLedgerRecordsFromSheet(accessToken, sheetId);
       setSheetRecords(refreshed);
 
       const savedIso = new Date().toISOString();
@@ -987,6 +1037,95 @@ export default function App() {
     }
   };
 
+  const handleRequestSyncGlossaryOnly = () => {
+    const merged = collectPendingCorrections(activePage, glossary);
+    setGlossary(merged);
+    setPendingAction({
+      type: "sync_glossary",
+      glossaryToSave: merged,
+    });
+  };
+
+  const handleRequestDeleteRecords = (
+    recordsToDelete: SheetLedgerRecord[],
+    summaryLabel: string
+  ) => {
+    setPendingAction({
+      type: "delete_records",
+      records: recordsToDelete,
+      summaryLabel,
+    });
+  };
+
+  const handleRequestDeleteCurrentPageFromSheet = () => {
+    setPendingAction({
+      type: "delete_page",
+      pageId: activePage.id,
+      pageTitle: activePage.title,
+    });
+  };
+
+  const handleExecutePendingAction = async () => {
+    if (!pendingAction) return;
+    setIsProcessingAction(true);
+    setSheetError(null);
+    setSaveSuccessMsg(null);
+
+    try {
+      const { accessToken, sheetId } = await ensureSheetReady();
+
+      if (pendingAction.type === "sync_glossary") {
+        await syncCorrectionsToSheet(
+          accessToken,
+          sheetId,
+          pendingAction.glossaryToSave
+        );
+        setSaveSuccessMsg(
+          `শুধুমাত্র শব্দকোষ (${formatPlainNumber(
+            pendingAction.glossaryToSave.corrections.length,
+            digitMode
+          )}টি সংশোধন ও ${formatPlainNumber(
+            pendingAction.glossaryToSave.knownParties.length +
+              pendingAction.glossaryToSave.knownColors.length,
+            digitMode
+          )}টি পরিচিত শব্দ) Google Sheet-এ সেভ হয়েছে।`
+        );
+      } else if (pendingAction.type === "delete_records") {
+        const deleted = await deleteSheetRowsByIndices(
+          accessToken,
+          sheetId,
+          pendingAction.records.map((r) => r.rowIndex)
+        );
+        const refreshed = await fetchLedgerRecordsFromSheet(accessToken, sheetId);
+        setSheetRecords(refreshed);
+        setSaveSuccessMsg(
+          `Google Sheet থেকে ${formatPlainNumber(deleted, digitMode)}টি সারি স্থায়ীভাবে মুছে ফেলা হয়েছে।`
+        );
+      } else if (pendingAction.type === "delete_page") {
+        const deleted = await deleteSheetRowsByPageId(
+          accessToken,
+          sheetId,
+          pendingAction.pageId
+        );
+        const refreshed = await fetchLedgerRecordsFromSheet(accessToken, sheetId);
+        setSheetRecords(refreshed);
+        updateActivePage((p) => ({ ...p, savedToSheetAt: undefined }));
+        setSaveSuccessMsg(
+          deleted > 0
+            ? `এই খাতার ${formatPlainNumber(deleted, digitMode)}টি সারি Google Sheet থেকে মুছে ফেলা হয়েছে।`
+            : "Google Sheet-এ এই খাতার কোনো সারি পাওয়া যায়নি।"
+        );
+      }
+
+      setPendingAction(null);
+    } catch (err) {
+      setPendingAction(null);
+      setSheetError(handleWorkspaceError(err));
+    } finally {
+      setIsProcessingAction(false);
+    }
+  };
+
   const handleRefreshSheet = async () => {
     if (!token || !user) {
       setNeedsAuth(true);
@@ -995,7 +1134,7 @@ export default function App() {
     await loadWorkspaceData(token, user.uid);
   };
 
-  const handleAddGlossaryRule = async (
+  const handleAddGlossaryRule = (
     category: GlossaryCategory,
     from: string,
     to: string
@@ -1030,31 +1169,57 @@ export default function App() {
       ],
     };
     setGlossary(updated);
-    showLearnedNotice(`AI শব্দকোষে যুক্ত হয়েছে: “${from}” → “${to}”`);
-
-    if (token && spreadsheetId) {
-      try {
-        await syncCorrectionsToSheet(token, spreadsheetId, updated);
-      } catch (err) {
-        setSheetError(handleWorkspaceError(err));
-      }
-    }
+    showLearnedNotice(`শব্দকোষে যুক্ত হয়েছে: “${from}” → “${to}”`);
   };
 
-  const handleDeleteGlossaryRule = async (ruleId: string) => {
-    const updated: LearningGlossary = {
-      ...glossary,
-      corrections: glossary.corrections.filter((r) => r.id !== ruleId),
-    };
-    setGlossary(updated);
+  const handleDeleteGlossaryRule = (ruleId: string) => {
+    setGlossary((prev) => ({
+      ...prev,
+      corrections: prev.corrections.filter((r) => r.id !== ruleId),
+    }));
+  };
 
-    if (token && spreadsheetId) {
-      try {
-        await syncCorrectionsToSheet(token, spreadsheetId, updated);
-      } catch (err) {
-        setSheetError(handleWorkspaceError(err));
-      }
-    }
+  const handleAddKnownWord = (category: GlossaryCategory, word: string) => {
+    setGlossary((prev) => {
+      const addUnique = (arr: string[]) =>
+        arr.includes(word) ? arr : [...arr, word];
+      return {
+        ...prev,
+        knownParties:
+          category === "party" ? addUnique(prev.knownParties) : prev.knownParties,
+        knownColors:
+          category === "color" ? addUnique(prev.knownColors) : prev.knownColors,
+        knownNotes:
+          category === "note" ? addUnique(prev.knownNotes) : prev.knownNotes,
+        knownQualities:
+          category === "quality"
+            ? addUnique(prev.knownQualities)
+            : prev.knownQualities,
+      };
+    });
+    showLearnedNotice(`“${word}” শব্দভাণ্ডারে যোগ করা হয়েছে`);
+  };
+
+  const handleRemoveKnownWord = (category: GlossaryCategory, word: string) => {
+    setGlossary((prev) => ({
+      ...prev,
+      knownParties:
+        category === "party"
+          ? prev.knownParties.filter((w) => w !== word)
+          : prev.knownParties,
+      knownColors:
+        category === "color"
+          ? prev.knownColors.filter((w) => w !== word)
+          : prev.knownColors,
+      knownNotes:
+        category === "note"
+          ? prev.knownNotes.filter((w) => w !== word)
+          : prev.knownNotes,
+      knownQualities:
+        category === "quality"
+          ? prev.knownQualities.filter((w) => w !== word)
+          : prev.knownQualities,
+    }));
   };
 
   const handleCreateBlankPage = () => {
@@ -1140,6 +1305,57 @@ export default function App() {
 
   const pendingCorrectionCount = countNewCorrections(activePage, glossary);
 
+  const actionModalProps = (() => {
+    if (!pendingAction) return null;
+    if (pendingAction.type === "sync_glossary") {
+      return {
+        variant: "primary" as const,
+        title: "শুধু শব্দকোষ Google Sheet-এ সেভ করুন",
+        description:
+          "হিসাবের কোনো সারি আপলোড না করে শুধুমাত্র আপনার শেখানো বাংলা নাম, কালার ও সংশোধন নিয়ম Google Sheet-এর “শব্দকোষ” ট্যাবে সংরক্ষণ করা হবে।",
+        details: [
+          {
+            label: "ভুল → সঠিক নিয়ম",
+            value: `${formatPlainNumber(pendingAction.glossaryToSave.corrections.length, digitMode)} টি`,
+          },
+          {
+            label: "জানা পার্টি ও কালার",
+            value: `${formatPlainNumber(
+              pendingAction.glossaryToSave.knownParties.length +
+                pendingAction.glossaryToSave.knownColors.length,
+              digitMode
+            )} টি`,
+          },
+        ],
+        confirmLabel: "শব্দকোষ সেভ করুন",
+      };
+    }
+    if (pendingAction.type === "delete_records") {
+      return {
+        variant: "danger" as const,
+        title: "Google Sheet থেকে মুছে ফেলা নিশ্চিত করুন",
+        description:
+          "নিচের হিসাবটি সরাসরি আপনার Google Sheet থেকে স্থায়ীভাবে মুছে ফেলা হবে। এটি পরে ফিরিয়ে আনা যাবে না।",
+        details: [
+          { label: "এন্ট্রি", value: pendingAction.summaryLabel },
+          {
+            label: "মুছে যাবে",
+            value: `${formatPlainNumber(pendingAction.records.length, digitMode)} টি সারি`,
+          },
+        ],
+        confirmLabel: "হ্যাঁ, শিট থেকে মুছে ফেলুন",
+      };
+    }
+    return {
+      variant: "danger" as const,
+      title: "আপলোড করা খাতা শিট থেকে মুছুন",
+      description:
+        "এই খাতার সব হিসাব আপনার Google Sheet-এর “হিসাব” ট্যাব থেকে স্থায়ীভাবে মুছে ফেলা হবে।",
+      details: [{ label: "খাতা", value: pendingAction.pageTitle }],
+      confirmLabel: "হ্যাঁ, শিট থেকে মুছে ফেলুন",
+    };
+  })();
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       <TopBar
@@ -1151,11 +1367,11 @@ export default function App() {
         }}
       />
 
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-4 sm:py-5 pb-24 md:pb-8 space-y-5">
         {/* Account & Google Sheet Connection Strip */}
-        <div className="no-print flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 text-xs text-slate-600">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium text-slate-800">
+        <div className="no-print flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="font-medium text-slate-800 truncate max-w-[190px] sm:max-w-none">
               {user?.email || user?.displayName || "Google অ্যাকাউন্ট"}
             </span>
             <span aria-hidden="true" className="text-slate-300">·</span>
@@ -1172,21 +1388,21 @@ export default function App() {
             ) : (
               <span>{isLoadingSheet ? "Google Sheet সংযুক্ত হচ্ছে..." : SPREADSHEET_TITLE}</span>
             )}
-            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span aria-hidden="true" className="hidden sm:inline text-slate-300">·</span>
             <button
               type="button"
-              onClick={() => setActiveView("sheets")}
-              className="inline-flex items-center gap-1 text-slate-600 hover:text-teal-800 cursor-pointer"
+              onClick={() => setActiveView("glossary")}
+              className="hidden sm:inline-flex items-center gap-1 text-slate-600 hover:text-teal-800 cursor-pointer"
             >
               <BookOpen className="w-3 h-3" aria-hidden="true" />
-              <span>শেখা শব্দ ({formatPlainNumber(glossary.corrections.length, digitMode)})</span>
+              <span>শব্দকোষ ({formatPlainNumber(glossary.corrections.length, digitMode)})</span>
             </button>
           </div>
 
           <button
             type="button"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
+            className="min-h-[36px] inline-flex items-center gap-1.5 text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
             <span>অন্য মেইল / সাইন আউট</span>
@@ -1194,7 +1410,7 @@ export default function App() {
         </div>
 
         {(scanError || sheetError) && !uploadOpen && (
-          <div className="p-3 rounded-lg bg-red-50 border border-red-200 flex items-center justify-between gap-3 text-xs text-red-800">
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-3 text-xs text-red-800">
             <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-red-600" aria-hidden="true" />
               <span>{scanError || sheetError}</span>
@@ -1213,7 +1429,7 @@ export default function App() {
         )}
 
         {saveSuccessMsg && (
-          <div className="no-print p-3 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-900">
+          <div className="no-print p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-900">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" aria-hidden="true" />
               <span>{saveSuccessMsg}</span>
@@ -1244,10 +1460,18 @@ export default function App() {
             isLoading={isLoadingSheet}
             error={sheetError}
             digitMode={digitMode}
-            glossary={glossary}
             onRefresh={handleRefreshSheet}
-            onAddGlossaryRule={handleAddGlossaryRule}
-            onDeleteGlossaryRule={handleDeleteGlossaryRule}
+            onRequestDeleteRecords={handleRequestDeleteRecords}
+          />
+        ) : activeView === "glossary" ? (
+          <GlossaryView
+            glossary={glossary}
+            digitMode={digitMode}
+            onAddCorrectionRule={handleAddGlossaryRule}
+            onDeleteCorrectionRule={handleDeleteGlossaryRule}
+            onAddKnownWord={handleAddKnownWord}
+            onRemoveKnownWord={handleRemoveKnownWord}
+            onSyncGlossaryOnly={handleRequestSyncGlossaryOnly}
           />
         ) : activeView === "saved" ? (
           <SavedLedgersView
@@ -1277,14 +1501,14 @@ export default function App() {
             />
           </div>
         ) : (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
-                <h1 className="text-2xl font-bold text-slate-900 font-display tracking-tight">
+                <h1 className="text-xl sm:text-2xl font-bold text-slate-900 font-display tracking-tight">
                   {activePage.title}
                 </h1>
-                <p className="text-sm text-slate-500 mt-0.5">
-                  AI স্ক্যানের পর নাম, বিবরণ বা কালার ঠিক করে দিলেই অ্যাপ তা মনে রাখবে এবং Google Sheets-এ সেভ করবে
+                <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                  নাম, বিবরণ বা কালার ঠিক করলে AI তা শিখে রাখে — চাইলে শিট ছাড়াই শুধু শব্দকোষ সেভ করতে পারেন
                 </p>
               </div>
             </div>
@@ -1303,10 +1527,42 @@ export default function App() {
               onPrint={() => window.print()}
               onAddParty={handleAddParty}
               onSaveToSheet={() => setConfirmSaveOpen(true)}
+              onSaveGlossaryOnly={handleRequestSyncGlossaryOnly}
+              onDeletePageFromSheet={handleRequestDeleteCurrentPageFromSheet}
             />
 
+            {/* Mobile-only quick switcher between Editable Ledger & Ledger Photo */}
+            <div className="no-print lg:hidden grid grid-cols-2 p-1 bg-slate-200/70 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setMobilePane("ledger")}
+                className={`min-h-[42px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  mobilePane === "ledger"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600"
+                }`}
+              >
+                হিসাব ও এডিট ({formatPlainNumber(activePage.parties.length, digitMode)})
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobilePane("photo")}
+                className={`min-h-[42px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  mobilePane === "photo"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600"
+                }`}
+              >
+                মূল খাতার ছবি
+              </button>
+            </div>
+
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <div className="no-print lg:col-span-5 lg:sticky lg:top-20">
+              <div
+                className={`no-print lg:col-span-5 lg:sticky lg:top-20 ${
+                  mobilePane === "photo" ? "block" : "hidden lg:block"
+                }`}
+              >
                 <ImageViewerPane
                   imageUrl={activePage.imageUrl}
                   title={activePage.title}
@@ -1319,9 +1575,13 @@ export default function App() {
                 />
               </div>
 
-              <div className="lg:col-span-7 space-y-5">
+              <div
+                className={`lg:col-span-7 space-y-5 ${
+                  mobilePane === "ledger" ? "block" : "hidden lg:block"
+                }`}
+              >
                 {filteredParties.length === 0 ? (
-                  <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
+                  <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-3">
                     <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
                       <FileSpreadsheet className="w-5 h-5" />
                     </div>
@@ -1335,9 +1595,9 @@ export default function App() {
                       onClick={
                         searchQuery ? () => setSearchQuery("") : handleAddParty
                       }
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer"
+                      className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      <Plus className="w-4 h-4" />
                       <span>
                         {searchQuery ? "সব পার্টি দেখুন" : "প্রথম পার্টি যোগ করুন"}
                       </span>
@@ -1367,7 +1627,7 @@ export default function App() {
                 {activePage.parties.length > 0 && (
                   <section
                     aria-label="সকল পার্টি ও কালারের চূড়ান্ত সারসংক্ষেপ"
-                    className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+                    className="bg-white border border-slate-200 rounded-2xl sm:rounded-xl overflow-hidden"
                   >
                     <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between">
                       <h2 className="text-sm font-bold text-slate-900 font-display">
@@ -1473,6 +1733,8 @@ export default function App() {
         )}
       </main>
 
+      <MobileBottomNav activeView={activeView} onChangeView={setActiveView} />
+
       <UploadModal
         isOpen={uploadOpen}
         isUploading={isScanning}
@@ -1494,6 +1756,22 @@ export default function App() {
         }}
         onConfirm={handleConfirmSaveToSheet}
       />
+
+      {actionModalProps && (
+        <ConfirmActionModal
+          isOpen={Boolean(pendingAction)}
+          isProcessing={isProcessingAction}
+          variant={actionModalProps.variant}
+          title={actionModalProps.title}
+          description={actionModalProps.description}
+          details={actionModalProps.details}
+          confirmLabel={actionModalProps.confirmLabel}
+          onCancel={() => {
+            if (!isProcessingAction) setPendingAction(null);
+          }}
+          onConfirm={handleExecutePendingAction}
+        />
+      )}
     </div>
   );
 }

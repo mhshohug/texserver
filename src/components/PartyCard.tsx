@@ -59,9 +59,9 @@ export const PartyCard: React.FC<PartyCardProps> = ({
   const partyBundles = countPartyBundles(party);
 
   return (
-    <article className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-      <div className="px-4 sm:px-5 py-4 flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1.5 flex-1 min-w-[220px]">
+    <article className="bg-white border border-slate-200 rounded-2xl sm:rounded-xl overflow-hidden">
+      <div className="px-4 sm:px-5 py-4 flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-2 flex-1 min-w-[220px]">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-mono tabular-nums text-slate-400">
               {formatPlainNumber(partyIndex + 1, digitMode)}.
@@ -73,7 +73,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
               placeholder="পার্টির নাম"
               onChange={(e) => onUpdatePartyField(party.id, "partyName", e.target.value)}
               onBlur={() => onLearnPartyField(party.id, "partyName")}
-              className="text-lg font-bold text-slate-900 font-display bg-transparent border-b border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none px-1 -mx-1 py-0.5 w-36 sm:w-44"
+              className="min-h-[40px] sm:min-h-0 text-lg font-bold text-slate-900 font-display bg-transparent border-b border-slate-200 sm:border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none px-1 -mx-1 py-1 w-36 sm:w-44"
             />
             <span className="text-slate-300 text-xs" aria-hidden="true">/</span>
             <input
@@ -83,11 +83,11 @@ export const PartyCard: React.FC<PartyCardProps> = ({
               placeholder="বিবরণ (যেমন: ওড়না)"
               onChange={(e) => onUpdatePartyField(party.id, "itemNote", e.target.value)}
               onBlur={() => onLearnPartyField(party.id, "itemNote")}
-              className="text-sm font-medium text-teal-800 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none px-1 py-0.5 w-32 placeholder:text-slate-400 placeholder:font-normal placeholder:text-xs"
+              className="min-h-[40px] sm:min-h-0 text-sm font-medium text-teal-800 bg-transparent border-b border-slate-200 sm:border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none px-1 py-1 w-32 placeholder:text-slate-400 placeholder:font-normal placeholder:text-xs"
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-slate-600">
             <span className="inline-flex items-center gap-1">
               <span className="text-slate-400">সিরিয়াল:</span>
               <input
@@ -96,7 +96,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
                 aria-label="সিরিয়াল নাম্বার"
                 placeholder="L-৬৯০"
                 onChange={(e) => onUpdatePartyField(party.id, "serialNumber", e.target.value)}
-                className="font-mono font-medium text-slate-800 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none w-20 px-0.5"
+                className="min-h-[36px] sm:min-h-0 font-mono font-medium text-slate-800 bg-transparent border-b border-slate-200 sm:border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none w-20 px-0.5"
               />
             </span>
             <span aria-hidden="true" className="text-slate-300">·</span>
@@ -109,7 +109,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
                 placeholder="৫০×৫০"
                 onChange={(e) => onUpdatePartyField(party.id, "quality", e.target.value)}
                 onBlur={() => onLearnPartyField(party.id, "quality")}
-                className="font-mono font-medium text-slate-800 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none w-20 px-0.5"
+                className="min-h-[36px] sm:min-h-0 font-mono font-medium text-slate-800 bg-transparent border-b border-slate-200 sm:border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none w-20 px-0.5"
               />
             </span>
             <span aria-hidden="true" className="text-slate-300">·</span>
@@ -119,7 +119,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <div className="text-right">
             <p className="text-xs text-slate-500">পার্টির মোট গজ</p>
             <p className="text-xl font-bold text-teal-800 font-mono tabular-nums">
@@ -132,7 +132,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
             onClick={() => onDeleteParty(party.id)}
             title="পার্টি মুছুন"
             aria-label={`${party.partyName} পার্টি মুছুন`}
-            className="no-print p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+            className="no-print min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer -mr-2"
           >
             <Trash2 className="w-4 h-4" />
           </button>
@@ -191,7 +191,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
           return (
             <div key={color.id} className="py-3">
               <div className="px-4 sm:px-5 pb-2 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <span
                     className="w-3 h-3 rounded-xs shrink-0"
                     style={{ backgroundColor: getColorSwatchHex(color.colorName) }}
@@ -204,19 +204,19 @@ export const PartyCard: React.FC<PartyCardProps> = ({
                     placeholder="কালারের নাম"
                     onChange={(e) => onUpdateColorName(party.id, color.id, e.target.value)}
                     onBlur={() => onLearnColorName(party.id, color.id)}
-                    className="text-sm font-semibold text-slate-900 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none px-1 -mx-1 w-32"
+                    className="min-h-[40px] sm:min-h-0 text-sm font-semibold text-slate-900 bg-transparent border-b border-slate-200 sm:border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none px-1 -mx-1 w-28 sm:w-32"
                   />
                   <span className="text-xs text-slate-400">·</span>
-                  <span className="text-xs font-mono tabular-nums font-semibold text-teal-800">
+                  <span className="text-xs font-mono tabular-nums font-semibold text-teal-800 whitespace-nowrap">
                     মোট {formatNumber(colorTotal, digitMode)} গজ
                   </span>
                 </div>
 
-                <div className="no-print flex items-center gap-1.5">
+                <div className="no-print flex items-center gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => onAddRow(party.id, color.id)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 hover:text-teal-800 hover:bg-teal-50 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                    className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-teal-800 hover:bg-teal-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>সারি যোগ</span>
@@ -226,7 +226,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
                     onClick={() => onDeleteColor(party.id, color.id)}
                     title="কালার মুছুন"
                     aria-label={`${color.colorName} কালার মুছুন`}
-                    className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
+                    className="min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 flex items-center justify-center p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -237,19 +237,19 @@ export const PartyCard: React.FC<PartyCardProps> = ({
                 <table className="w-full text-sm border-collapse">
                   <thead>
                     <tr className="border-y border-slate-100 bg-slate-50/50 text-xs text-slate-500">
-                      <th className="py-1.5 pl-4 sm:pl-5 pr-2 text-left font-medium w-14">
+                      <th className="py-2 pl-4 sm:pl-5 pr-2 text-left font-medium w-12">
                         বান্ডিল
                       </th>
-                      <th className="py-1.5 px-2 text-right font-medium">
+                      <th className="py-2 px-2 text-right font-medium">
                         মিটার (বাদ)
                       </th>
-                      <th className="py-1.5 px-2 text-right font-medium">
+                      <th className="py-2 px-2 text-right font-medium">
                         কাট পিছ
                       </th>
-                      <th className="py-1.5 px-2 text-right font-semibold text-slate-700">
+                      <th className="py-2 px-2 text-right font-semibold text-slate-700">
                         গজ (হিসাব)
                       </th>
-                      <th className="no-print py-1.5 pl-2 pr-4 sm:pr-5 w-10 text-right font-medium">
+                      <th className="no-print py-2 pl-2 pr-3 sm:pr-5 w-11 text-right font-medium">
                         <span className="sr-only">মুছুন</span>
                       </th>
                     </tr>
@@ -281,7 +281,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
                             onChange={(val) =>
                               onUpdateRow(party.id, color.id, row.id, "meter", val)
                             }
-                            className="w-20 text-right text-xs text-slate-400 line-through decoration-slate-300 bg-transparent hover:bg-slate-100/70"
+                            className="w-16 sm:w-20 min-h-[38px] sm:min-h-0 text-right text-xs text-slate-400 line-through decoration-slate-300 bg-transparent hover:bg-slate-100/70"
                           />
                         </td>
                         <td className="py-1.5 px-2 text-right">
@@ -294,7 +294,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
                             onChange={(val) =>
                               onUpdateRow(party.id, color.id, row.id, "cutPiece", val)
                             }
-                            className="w-16 text-right text-xs text-amber-700 bg-transparent hover:bg-slate-100/70"
+                            className="w-14 sm:w-16 min-h-[38px] sm:min-h-0 text-right text-xs text-amber-700 bg-transparent hover:bg-slate-100/70"
                           />
                         </td>
                         <td className="py-1.5 px-2 text-right">
@@ -321,16 +321,16 @@ export const PartyCard: React.FC<PartyCardProps> = ({
                                 );
                               }
                             }}
-                            className="w-24 text-right font-semibold text-slate-900 bg-slate-50/70 hover:bg-teal-50/70 border border-slate-200/80"
+                            className="w-20 sm:w-24 min-h-[40px] sm:min-h-0 text-right font-semibold text-slate-900 bg-slate-50/70 hover:bg-teal-50/70 border border-slate-200/80"
                           />
                         </td>
-                        <td className="no-print py-1.5 pl-2 pr-4 sm:pr-5 text-right">
+                        <td className="no-print py-1.5 pl-1 pr-3 sm:pr-5 text-right">
                           <button
                             type="button"
                             onClick={() => onDeleteRow(party.id, color.id, row.id)}
                             title="সারি মুছুন"
                             aria-label="সারি মুছুন"
-                            className="p-1 text-slate-300 hover:text-red-600 rounded transition-colors cursor-pointer"
+                            className="min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 inline-flex items-center justify-center p-1.5 text-slate-300 hover:text-red-600 rounded-lg transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -349,7 +349,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
         <button
           type="button"
           onClick={() => onAddColor(party.id)}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-800 hover:text-teal-900 py-1 px-2 -mx-2 rounded hover:bg-teal-50 transition-colors cursor-pointer"
+          className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 text-xs font-medium text-teal-800 hover:text-teal-900 py-1.5 px-2 -mx-2 rounded-lg hover:bg-teal-50 transition-colors cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
           <span>এই পার্টিতে নতুন কালার যোগ করুন</span>
