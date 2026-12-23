@@ -53,6 +53,7 @@ import {
   initAuth,
   logout,
   mapFirebaseAuthError,
+  reconnectGoogleSheet,
 } from "./services/googleAuth";
 import {
   InsufficientScopeError,
@@ -294,16 +295,13 @@ export default function App() {
       clearCachedToken();
       setToken(null);
       setForceConsentNextLogin(true);
-      setNeedsAuth(true);
-      setAuthNotice(err.message);
+      setSheetError("Google Sheet ব্যবহারের অনুমতি আবার নিশ্চিত করুন। উপরে “Sheet সংযুক্ত করুন” বাটনে ট্যাপ করুন।");
       return err.message;
     }
     if (err instanceof UnauthorizedWorkspaceError) {
       clearCachedToken();
       setToken(null);
-      setNeedsAuth(true);
-      setAuthNotice(err.message);
-      return err.message;
+      return "Google Sheet সংযোগের মেয়াদ শেষ হয়েছে। আবার সংযুক্ত করতে “Sheet সংযুক্ত করুন” বাটনে ট্যাপ করুন।";
     }
     return err instanceof Error
       ? err.message
@@ -398,24 +396,40 @@ export default function App() {
   );
 
   useEffect(() => {
-    const unsubscribe = initAuth(
-      (signedInUser, accessToken) => {
+    const unsubscribe = initAuth((signedInUser, accessToken) => {
+      if (signedInUser) {
         setUser(signedInUser);
         setExistingEmail(signedInUser.email);
         setToken(accessToken);
         setNeedsAuth(false);
         setIsCheckingAuth(false);
-      },
-      (returningUser) => {
+
+        try {
+          const savedSheetId = localStorage.getItem(
+            getUserSheetStorageKey(signedInUser.uid)
+          );
+          if (savedSheetId) {
+            setSpreadsheetId(savedSheetId);
+            setSpreadsheetUrl(
+              `https://docs.google.com/spreadsheets/d/${savedSheetId}/edit`
+            );
+          }
+        } catch {
+          // Ignore storage read error
+        }
+
+        if (accessToken) {
+          void loadWorkspaceData(accessToken, signedInUser.uid);
+        }
+      } else {
         setUser(null);
-        setExistingEmail(returningUser?.email ?? null);
         setToken(null);
         setNeedsAuth(true);
         setIsCheckingAuth(false);
       }
-    );
+    });
     return unsubscribe;
-  }, []);
+  }, [loadWorkspaceData]);
 
   const handleLogin = async () => {
     setIsLoggingIn(true);
@@ -439,6 +453,28 @@ export default function App() {
     }
   };
 
+  const handleReconnectSheet = async (): Promise<string | null> => {
+    setIsLoggingIn(true);
+    setSheetError(null);
+    try {
+      const res = await reconnectGoogleSheet(
+        user?.email ?? existingEmail,
+        forceConsentNextLogin
+      );
+      setForceConsentNextLogin(false);
+      setUser(res.user);
+      setExistingEmail(res.user.email);
+      setToken(res.accessToken);
+      void loadWorkspaceData(res.accessToken, res.user.uid);
+      return res.accessToken;
+    } catch (err) {
+      setSheetError(mapFirebaseAuthError(err));
+      return null;
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
   const handleLogout = async () => {
     await logout();
     setUser(null);
@@ -449,6 +485,7 @@ export default function App() {
     setNeedsAuth(true);
     setSheetRecords([]);
     setSaveSuccessMsg(null);
+    setSheetError(null);
   };
 
   useEffect(() => {
@@ -957,34 +994,48 @@ export default function App() {
     sheetId: string;
     sheetUrl: string;
   }> => {
-    if (!token || !user) {
+    if (!user) {
       throw new UnauthorizedWorkspaceError();
     }
+
+    let activeToken = token;
+    let activeUid = user.uid;
+
+    if (!activeToken) {
+      const res = await reconnectGoogleSheet(user.email, forceConsentNextLogin);
+      setForceConsentNextLogin(false);
+      setUser(res.user);
+      setExistingEmail(res.user.email);
+      setToken(res.accessToken);
+      activeToken = res.accessToken;
+      activeUid = res.user.uid;
+    }
+
     let savedSheetId = spreadsheetId;
     if (!savedSheetId) {
       try {
-        savedSheetId = localStorage.getItem(getUserSheetStorageKey(user.uid));
+        savedSheetId = localStorage.getItem(getUserSheetStorageKey(activeUid));
       } catch {
         savedSheetId = null;
       }
     }
-    const sheet = await findOrCreateLedgerSpreadsheet(token, savedSheetId);
+    const sheet = await findOrCreateLedgerSpreadsheet(activeToken, savedSheetId);
     setSpreadsheetId(sheet.spreadsheetId);
     setSpreadsheetUrl(sheet.spreadsheetUrl);
     try {
-      localStorage.setItem(getUserSheetStorageKey(user.uid), sheet.spreadsheetId);
+      localStorage.setItem(getUserSheetStorageKey(activeUid), sheet.spreadsheetId);
     } catch {
       // Ignore
     }
     return {
-      accessToken: token,
+      accessToken: activeToken,
       sheetId: sheet.spreadsheetId,
       sheetUrl: sheet.spreadsheetUrl,
     };
   };
 
   const handleConfirmSaveToSheet = async () => {
-    if (!token || !user) {
+    if (!user) {
       setConfirmSaveOpen(false);
       setNeedsAuth(true);
       return;
@@ -1127,8 +1178,12 @@ export default function App() {
   };
 
   const handleRefreshSheet = async () => {
-    if (!token || !user) {
+    if (!user) {
       setNeedsAuth(true);
+      return;
+    }
+    if (!token) {
+      await handleReconnectSheet();
       return;
     }
     await loadWorkspaceData(token, user.uid);
@@ -1368,45 +1423,83 @@ export default function App() {
       />
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-4 sm:py-5 pb-24 md:pb-8 space-y-5">
-        {/* Account & Google Sheet Connection Strip */}
-        <div className="no-print flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 text-xs text-slate-600">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <span className="font-medium text-slate-800 truncate max-w-[190px] sm:max-w-none">
-              {user?.email || user?.displayName || "Google অ্যাকাউন্ট"}
-            </span>
-            <span aria-hidden="true" className="text-slate-300">·</span>
-            {spreadsheetUrl ? (
-              <a
-                href={spreadsheetUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-teal-800 hover:underline font-medium"
-              >
-                <span>{SPREADSHEET_TITLE}</span>
-                <ExternalLink className="w-3 h-3" aria-hidden="true" />
-              </a>
-            ) : (
-              <span>{isLoadingSheet ? "Google Sheet সংযুক্ত হচ্ছে..." : SPREADSHEET_TITLE}</span>
-            )}
-            <span aria-hidden="true" className="hidden sm:inline text-slate-300">·</span>
+        {/* Account & Google Sheet Connection Strip — Clean mobile card + desktop row */}
+        <div className="no-print bg-white sm:bg-transparent border border-slate-200 sm:border-0 sm:border-b sm:rounded-none rounded-xl px-3.5 py-2.5 sm:px-0 sm:py-0 sm:pb-3 text-xs text-slate-600 space-y-2 sm:space-y-0 sm:flex sm:items-center sm:justify-between sm:gap-3">
+          <div className="flex items-center justify-between gap-2 min-w-0 sm:justify-start">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  token ? "bg-emerald-500" : "bg-amber-500"
+                }`}
+                aria-hidden="true"
+              />
+              <span className="font-semibold text-slate-800 truncate">
+                {user?.email || user?.displayName || "Google অ্যাকাউন্ট"}
+              </span>
+            </div>
+
             <button
               type="button"
-              onClick={() => setActiveView("glossary")}
-              className="hidden sm:inline-flex items-center gap-1 text-slate-600 hover:text-teal-800 cursor-pointer"
+              onClick={handleLogout}
+              className="sm:hidden min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg shrink-0 cursor-pointer"
             >
-              <BookOpen className="w-3 h-3" aria-hidden="true" />
-              <span>শব্দকোষ ({formatPlainNumber(glossary.corrections.length, digitMode)})</span>
+              <LogOut className="w-3 h-3" aria-hidden="true" />
+              <span>সাইন আউট</span>
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="min-h-[36px] inline-flex items-center gap-1.5 text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>অন্য মেইল / সাইন আউট</span>
-          </button>
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 sm:gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              {spreadsheetUrl ? (
+                <a
+                  href={spreadsheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-teal-800 hover:underline font-medium truncate"
+                >
+                  <span className="truncate">{SPREADSHEET_TITLE}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                </a>
+              ) : (
+                <span className="truncate text-slate-600">
+                  {isLoadingSheet ? "Google Sheet সংযুক্ত হচ্ছে..." : SPREADSHEET_TITLE}
+                </span>
+              )}
+
+              {!token && (
+                <button
+                  type="button"
+                  onClick={handleReconnectSheet}
+                  disabled={isLoggingIn}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <span>{isLoggingIn ? "সংযুক্ত হচ্ছে..." : "Sheet সংযুক্ত করুন"}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="hidden sm:flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setActiveView("glossary")}
+                className="inline-flex items-center gap-1 text-slate-600 hover:text-teal-800 cursor-pointer"
+              >
+                <BookOpen className="w-3 h-3" aria-hidden="true" />
+                <span>শব্দকোষ ({formatPlainNumber(glossary.corrections.length, digitMode)})</span>
+              </button>
+
+              <span aria-hidden="true" className="text-slate-300">·</span>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1.5 text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>অন্য মেইল / সাইন আউট</span>
+              </button>
+            </div>
+          </div>
         </div>
 
         {(scanError || sheetError) && !uploadOpen && (
@@ -1629,17 +1722,17 @@ export default function App() {
                     aria-label="সকল পার্টি ও কালারের চূড়ান্ত সারসংক্ষেপ"
                     className="bg-white border border-slate-200 rounded-2xl sm:rounded-xl overflow-hidden"
                   >
-                    <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between">
+                    <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2">
                       <h2 className="text-sm font-bold text-slate-900 font-display">
                         চূড়ান্ত হিসাব সারসংক্ষেপ (পার্টি ও কালার অনুযায়ী)
                       </h2>
-                      <span className="text-xs font-mono tabular-nums font-semibold text-teal-800">
+                      <span className="text-xs font-mono tabular-nums font-semibold text-teal-800 whitespace-nowrap">
                         মোট {formatNumber(sumPageYards(activePage), digitMode)} গজ
                       </span>
                     </div>
 
                     <div className="overflow-x-auto">
-                      <table className="w-full text-sm border-collapse">
+                      <table className="w-full min-w-[480px] text-sm border-collapse">
                         <thead>
                           <tr className="border-b border-slate-200 text-xs text-slate-500 bg-white">
                             <th className="py-2.5 pl-4 sm:pl-5 pr-2 text-left font-medium">

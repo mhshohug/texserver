@@ -59,61 +59,65 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
 
   return (
     <div className="space-y-4">
-      <div className="bg-white border border-slate-200 rounded-2xl sm:rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
-        <div className="p-4 sm:p-5">
-          <p className="text-xs font-medium text-slate-500">সর্বমোট গজ</p>
-          <p className="mt-1 text-2xl sm:text-3xl font-bold text-teal-800 font-mono tabular-nums">
+      {/* Crisp 2x2 mobile / 4x1 desktop KPI strip using 1px gap-bg grid */}
+      <div className="bg-slate-200 border border-slate-200 rounded-2xl sm:rounded-xl overflow-hidden grid grid-cols-2 lg:grid-cols-4 gap-px">
+        <div className="bg-white p-3.5 sm:p-5 min-w-0">
+          <p className="text-xs font-medium text-slate-500 truncate">সর্বমোট গজ</p>
+          <p className="mt-1 text-xl sm:text-3xl font-bold text-teal-800 font-mono tabular-nums truncate">
             {formatNumber(totalYards, digitMode)}{" "}
-            <span className="text-sm font-sans font-medium text-slate-600">গজ</span>
+            <span className="text-xs sm:text-sm font-sans font-medium text-slate-600">গজ</span>
           </p>
         </div>
 
-        <div className="p-4 sm:p-5">
-          <p className="text-xs font-medium text-slate-500">মোট পার্টি</p>
-          <p className="mt-1 text-2xl sm:text-3xl font-bold text-slate-900 font-mono tabular-nums">
+        <div className="bg-white p-3.5 sm:p-5 min-w-0">
+          <p className="text-xs font-medium text-slate-500 truncate">মোট পার্টি</p>
+          <p className="mt-1 text-xl sm:text-3xl font-bold text-slate-900 font-mono tabular-nums truncate">
             {formatPlainNumber(totalParties, digitMode)}{" "}
-            <span className="text-sm font-sans font-medium text-slate-600">টি</span>
+            <span className="text-xs sm:text-sm font-sans font-medium text-slate-600">টি</span>
           </p>
         </div>
 
-        <div className="p-4 sm:p-5">
-          <p className="text-xs font-medium text-slate-500">মোট বান্ডিল</p>
-          <p className="mt-1 text-2xl sm:text-3xl font-bold text-slate-900 font-mono tabular-nums">
+        <div className="bg-white p-3.5 sm:p-5 min-w-0">
+          <p className="text-xs font-medium text-slate-500 truncate">মোট বান্ডিল</p>
+          <p className="mt-1 text-xl sm:text-3xl font-bold text-slate-900 font-mono tabular-nums truncate">
             {formatPlainNumber(totalBundles, digitMode)}{" "}
-            <span className="text-sm font-sans font-medium text-slate-600">টি</span>
+            <span className="text-xs sm:text-sm font-sans font-medium text-slate-600">টি</span>
           </p>
         </div>
 
-        <div className="p-4 sm:p-5">
-          <label htmlFor="ledger-date-input" className="block text-xs font-medium text-slate-500">
+        <div className="bg-white p-3.5 sm:p-5 min-w-0">
+          <label
+            htmlFor="ledger-date-input"
+            className="block text-xs font-medium text-slate-500 truncate"
+          >
             খাতার তারিখ
           </label>
           <input
             id="ledger-date-input"
             type="text"
             value={page.date}
-            placeholder="যেমন: ২৩-১২-২৬"
+            placeholder="২৩-১২-২৬"
             onChange={(e) => onChangeDate(e.target.value)}
-            className="mt-1 w-full min-h-[36px] text-lg sm:text-xl font-semibold text-slate-900 font-display bg-transparent border-b border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none py-0.5 transition-colors"
+            className="mt-1 w-full min-w-0 min-h-[34px] text-lg sm:text-xl font-semibold text-slate-900 font-display bg-transparent border-b border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none py-0.5 transition-colors"
           />
         </div>
       </div>
 
       {learnedNotice && (
-        <div className="no-print px-3.5 py-2.5 rounded-xl bg-teal-50 border border-teal-200 text-xs text-teal-900 font-medium">
+        <div className="no-print px-3.5 py-2.5 rounded-xl bg-teal-50 border border-teal-200 text-xs text-teal-900 font-medium leading-relaxed">
           {learnedNotice}
         </div>
       )}
 
       {/* Primary Action Strip: Mobile-first grid + desktop flex */}
       <div className="no-print space-y-3">
-        <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5">
+        <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onSaveToSheet}
             className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm sm:text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
+            <FileSpreadsheet className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>
               {page.savedToSheetAt ? "Google Sheet-এ আবার সেভ" : "Google Sheet-এ সেভ করুন"}
             </span>
@@ -124,7 +128,7 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
             onClick={onSaveGlossaryOnly}
             className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm sm:text-xs font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <BookOpen className="w-4 h-4" aria-hidden="true" />
+            <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>শুধু শব্দকোষ সেভ (AI শিক্ষা)</span>
           </button>
 
@@ -134,15 +138,15 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
               onClick={onDeletePageFromSheet}
               className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-sm sm:text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Trash2 className="w-4 h-4" aria-hidden="true" />
+              <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>শিট থেকে মুছুন</span>
             </button>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
-            <div className="relative flex-1 min-w-[180px] max-w-xs">
+        <div className="space-y-2.5 sm:space-y-0 sm:flex sm:flex-wrap sm:items-center sm:justify-between sm:gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1 min-w-0">
+            <div className="relative flex-1 sm:max-w-xs min-w-0">
               <Search
                 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
@@ -160,12 +164,12 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
             <div
               role="group"
               aria-label="সংখ্যার ধরন"
-              className="inline-flex items-center p-1 bg-slate-200/70 rounded-xl sm:rounded-lg shrink-0"
+              className="grid grid-cols-2 sm:inline-flex items-center p-1 bg-slate-200/70 rounded-xl sm:rounded-lg shrink-0"
             >
               <button
                 type="button"
                 onClick={() => onChangeDigitMode("bn")}
-                className={`min-h-[36px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   digitMode === "bn"
                     ? "bg-white text-slate-900 shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
@@ -176,7 +180,7 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeDigitMode("en")}
-                className={`min-h-[36px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   digitMode === "en"
                     ? "bg-white text-slate-900 shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
@@ -187,20 +191,20 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="grid grid-cols-3 sm:flex sm:items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onCopySummary}
-              className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {copied ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
                   <span className="text-emerald-700">কপি হয়েছে</span>
                 </>
               ) : (
                 <>
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>হিসাব কপি</span>
                 </>
               )}
@@ -209,27 +213,27 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
             <button
               type="button"
               onClick={onDownloadCsv}
-              className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>CSV</span>
             </button>
 
             <button
               type="button"
               onClick={onPrint}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="hidden sm:inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+              <Printer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>প্রিন্ট</span>
             </button>
 
             <button
               type="button"
               onClick={onAddParty}
-              className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>নতুন পার্টি</span>
             </button>
           </div>

@@ -1,7 +1,10 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
 import {
   getAuth,
+  setPersistence,
+  browserLocalPersistence,
   signInWithPopup,
+  reauthenticateWithPopup,
   GoogleAuthProvider,
   onAuthStateChanged,
   type User,
@@ -11,40 +14,69 @@ import firebaseConfig from "../../firebase-applet-config.json";
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
+// Keep Firebase user session persisted across mobile Chrome reloads/reopens until explicit sign-out
+const persistenceReady = setPersistence(auth, browserLocalPersistence).catch(() => {
+  // Fallback to default browser persistence if restricted
+});
+
 export const SCOPES = [
   "https://www.googleapis.com/auth/spreadsheets",
   "https://www.googleapis.com/auth/drive.file",
 ];
 
-function createGoogleProvider(forceConsent = false): GoogleAuthProvider {
+function createGoogleProvider(options?: {
+  forceConsent?: boolean;
+  loginHint?: string | null;
+  selectAccount?: boolean;
+}): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
   SCOPES.forEach((scope) => provider.addScope(scope));
-  provider.setCustomParameters({
-    prompt: forceConsent ? "consent select_account" : "select_account",
-  });
+
+  const customParams: Record<string, string> = {};
+  if (options?.loginHint) {
+    customParams.login_hint = options.loginHint;
+  }
+  if (options?.forceConsent) {
+    customParams.prompt = options?.selectAccount ? "consent select_account" : "consent";
+  } else if (options?.selectAccount) {
+    customParams.prompt = "select_account";
+  }
+
+  if (Object.keys(customParams).length > 0) {
+    provider.setCustomParameters(customParams);
+  }
   return provider;
 }
 
 let isSigningIn = false;
+// OAuth access token stays strictly in memory (never localStorage/sessionStorage)
 let cachedAccessToken: string | null = null;
 
 export const initAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
-  onAuthFailure?: (existingUser: User | null) => void
+  onSessionChange: (user: User | null, token: string | null) => void
 ) => {
-  return onAuthStateChanged(auth, (user: User | null) => {
-    if (user) {
-      if (cachedAccessToken) {
-        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
-      } else if (!isSigningIn) {
+  let active = true;
+  let unsubscribeAuth = () => {};
+
+  void persistenceReady.finally(() => {
+    if (!active) return;
+    unsubscribeAuth = onAuthStateChanged(auth, (user: User | null) => {
+      if (!active) return;
+      if (user) {
+        if (!isSigningIn) {
+          onSessionChange(user, cachedAccessToken);
+        }
+      } else {
         cachedAccessToken = null;
-        if (onAuthFailure) onAuthFailure(user);
+        onSessionChange(null, null);
       }
-    } else {
-      cachedAccessToken = null;
-      if (onAuthFailure) onAuthFailure(null);
-    }
+    });
   });
+
+  return () => {
+    active = false;
+    unsubscribeAuth();
+  };
 };
 
 export function mapFirebaseAuthError(error: unknown): string {
@@ -68,6 +100,8 @@ export function mapFirebaseAuthError(error: unknown): string {
       return "এই Google অ্যাকাউন্টটি নিষ্ক্রিয় করা হয়েছে।";
     case "auth/account-exists-with-different-credential":
       return "এই ইমেইলটি ভিন্ন লগইন পদ্ধতিতে যুক্ত আছে।";
+    case "auth/user-mismatch":
+      return "ভিন্ন মেইল নির্বাচিত হয়েছে। অনুগ্রহ করে বর্তমান মেইল দিয়ে চেষ্টা করুন অথবা সাইন আউট করে নতুন মেইল দিন।";
     default: {
       const msg = error instanceof Error ? error.message : "";
       if (msg.toLowerCase().includes("popup")) {
@@ -86,17 +120,67 @@ export const googleSignIn = async (
 } | null> => {
   try {
     isSigningIn = true;
-    const provider = createGoogleProvider(forceConsent);
+    await persistenceReady;
+    const provider = createGoogleProvider({ forceConsent, selectAccount: true });
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
 
     if (!credential?.accessToken) {
-      // Retry once with explicit consent prompt if token wasn't attached on silent reuse
-      const retryProvider = createGoogleProvider(true);
+      const retryProvider = createGoogleProvider({
+        forceConsent: true,
+        loginHint: result.user.email,
+        selectAccount: false,
+      });
       const retryResult = await signInWithPopup(auth, retryProvider);
       const retryCredential = GoogleAuthProvider.credentialFromResult(retryResult);
       if (!retryCredential?.accessToken) {
         throw new Error("Google Sheets ব্যবহারের অনুমতি সম্পন্ন হয়নি। অনুগ্রহ করে অনুমতি দিন।");
+      }
+      cachedAccessToken = retryCredential.accessToken;
+      return { user: retryResult.user, accessToken: cachedAccessToken };
+    }
+
+    cachedAccessToken = credential.accessToken;
+    return { user: result.user, accessToken: cachedAccessToken };
+  } finally {
+    isSigningIn = false;
+  }
+};
+
+export const reconnectGoogleSheet = async (
+  emailHint?: string | null,
+  forceConsent = false
+): Promise<{
+  user: User;
+  accessToken: string;
+}> => {
+  try {
+    isSigningIn = true;
+    await persistenceReady;
+    const currentUser = auth.currentUser;
+    const provider = createGoogleProvider({
+      forceConsent,
+      loginHint: emailHint ?? currentUser?.email ?? undefined,
+      selectAccount: false,
+    });
+
+    const result = currentUser
+      ? await reauthenticateWithPopup(currentUser, provider)
+      : await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+
+    if (!credential?.accessToken) {
+      const consentProvider = createGoogleProvider({
+        forceConsent: true,
+        loginHint: result.user.email,
+        selectAccount: false,
+      });
+      const retryResult = currentUser
+        ? await reauthenticateWithPopup(currentUser, consentProvider)
+        : await signInWithPopup(auth, consentProvider);
+      const retryCredential = GoogleAuthProvider.credentialFromResult(retryResult);
+      if (!retryCredential?.accessToken) {
+        throw new Error("Google Sheets সংযোগের অনুমতি পাওয়া যায়নি।");
       }
       cachedAccessToken = retryCredential.accessToken;
       return { user: retryResult.user, accessToken: cachedAccessToken };

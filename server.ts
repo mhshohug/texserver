@@ -1,6 +1,7 @@
 import express from "express";
 import fs from "fs";
 import path from "path";
+import crypto from "crypto";
 import dotenv from "dotenv";
 import { GoogleGenAI } from "@google/genai";
 
@@ -11,10 +12,150 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: "25mb" }));
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-});
+interface ModelConfig {
+  id: "gemini-4-hydrogen" | "gemini-helium" | "gemini-3.5-flash-lite";
+  thinkingLevel: "high" | "medium";
+}
+
+// Prioritized multimodal models supporting Interactions API + JSON schema
+const MODEL_POOL: ModelConfig[] = [
+  { id: "gemini-4-hydrogen", thinkingLevel: "high" },
+  { id: "gemini-helium", thinkingLevel: "high" },
+  { id: "gemini-3.5-flash-lite", thinkingLevel: "medium" },
+];
+
+const MODEL_COOLDOWN_MS = 90 * 1000; // 90s cooldown for overloaded (503) models
+const KEY_COOLDOWN_MS = 60 * 1000; // 60s cooldown for rate-limited (429) keys
+
+const aiClientCache = new Map<string, GoogleGenAI>();
+const modelCooldownUntil = new Map<string, number>();
+const keyCooldownUntil = new Map<string, number>();
+const invalidKeyIds = new Set<string>();
+
+let preferredModelId: ModelConfig["id"] = MODEL_POOL[0].id;
+let preferredKeyIndex = 0;
+
+function getKeyFingerprint(key: string): string {
+  return crypto.createHash("sha256").update(key).digest("hex").slice(0, 12);
+}
+
+function collectApiKeys(): string[] {
+  const orderedCandidates: string[] = [];
+
+  if (process.env.GEMINI_API_KEY) {
+    orderedCandidates.push(process.env.GEMINI_API_KEY);
+  }
+
+  // Collect numbered env keys in numeric order: GEMINI_API_KEY_1 .. GEMINI_API_KEY_50
+  const numberedEnvEntries = Object.entries(process.env)
+    .filter(([name, val]) => /^GEMINI_(?:API|BACKUP)_KEY_\d+$/i.test(name) && Boolean(val))
+    .sort(([a], [b]) => {
+      const numA = Number(a.match(/\d+$/)?.[0] || 0);
+      const numB = Number(b.match(/\d+$/)?.[0] || 0);
+      return numA - numB;
+    });
+
+  for (const [, val] of numberedEnvEntries) {
+    if (val) orderedCandidates.push(val);
+  }
+
+  // Also support comma/newline/semicolon-separated GEMINI_API_KEYS
+  if (process.env.GEMINI_API_KEYS) {
+    const splitKeys = process.env.GEMINI_API_KEYS.split(/[\s,;]+/).filter(Boolean);
+    orderedCandidates.push(...splitKeys);
+  }
+
+  // Include any extra custom GEMINI_API_KEY_* vars not purely numeric
+  for (const [name, val] of Object.entries(process.env)) {
+    if (
+      /^GEMINI_(?:API|BACKUP)_KEY_.+$/i.test(name) &&
+      !/^GEMINI_(?:API|BACKUP)_KEY_\d+$/i.test(name) &&
+      val
+    ) {
+      orderedCandidates.push(val);
+    }
+  }
+
+  const seen = new Set<string>();
+  const uniqueKeys: string[] = [];
+  for (const raw of orderedCandidates) {
+    const cleaned = raw.trim().replace(/^["']|["']$/g, "");
+    if (!cleaned || cleaned === "MY_GEMINI_API_KEY" || seen.has(cleaned)) {
+      continue;
+    }
+    seen.add(cleaned);
+    uniqueKeys.push(cleaned);
+  }
+  return uniqueKeys;
+}
+
+function getClientForKey(apiKey: string): GoogleGenAI {
+  let client = aiClientCache.get(apiKey);
+  if (!client) {
+    client = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+    });
+    aiClientCache.set(apiKey, client);
+  }
+  return client;
+}
+
+function getErrorStatusAndMessage(err: unknown): { status: number; message: string } {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  const statusFromObj =
+    typeof err === "object" && err !== null && "status" in err
+      ? Number((err as { status?: unknown }).status)
+      : NaN;
+
+  if (!Number.isNaN(statusFromObj) && statusFromObj > 0) {
+    return { status: statusFromObj, message: msg };
+  }
+  if (msg.includes("503") || /UNAVAILABLE|high demand|overloaded/i.test(msg)) {
+    return { status: 503, message: msg };
+  }
+  if (msg.includes("429") || /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(msg)) {
+    return { status: 429, message: msg };
+  }
+  if (msg.includes("403") || /PERMISSION_DENIED/i.test(msg)) {
+    return { status: 403, message: msg };
+  }
+  if (msg.includes("400") && /API_KEY_INVALID|API key not valid/i.test(msg)) {
+    return { status: 400, message: msg };
+  }
+  if (msg.includes("404") || /NOT_FOUND/i.test(msg)) {
+    return { status: 404, message: msg };
+  }
+  return { status: 500, message: msg };
+}
+
+function buildOrderedModels(now: number): ModelConfig[] {
+  const preferred = MODEL_POOL.find((m) => m.id === preferredModelId) || MODEL_POOL[0];
+  const others = MODEL_POOL.filter((m) => m.id !== preferred.id);
+  const all = [preferred, ...others];
+
+  // Prioritize models NOT currently in cooldown; keep cooled-down models as last resort
+  const active = all.filter((m) => (modelCooldownUntil.get(m.id) || 0) <= now);
+  const cooled = all.filter((m) => (modelCooldownUntil.get(m.id) || 0) > now);
+  return [...active, ...cooled];
+}
+
+function buildOrderedKeyIndices(keys: string[], now: number): number[] {
+  const total = keys.length;
+  const start = ((preferredKeyIndex % total) + total) % total;
+  const rotated: number[] = [];
+  for (let offset = 0; offset < total; offset++) {
+    rotated.push((start + offset) % total);
+  }
+
+  const valid = rotated.filter((idx) => !invalidKeyIds.has(getKeyFingerprint(keys[idx])));
+  const active = valid.filter((idx) => (keyCooldownUntil.get(getKeyFingerprint(keys[idx])) || 0) <= now);
+  const cooled = valid.filter((idx) => (keyCooldownUntil.get(getKeyFingerprint(keys[idx])) || 0) > now);
+
+  // If every single key was marked invalid previously (e.g. key was replaced or restarted), retry all
+  if (valid.length === 0) return rotated;
+  return [...active, ...cooled];
+}
 
 const LEDGER_SCHEMA = {
   type: "object",
@@ -121,7 +262,7 @@ function buildSystemInstruction(glossary?: GlossaryInput): string {
 
   const correctionLines = (glossary?.corrections || [])
     .filter((c) => c.from && c.to)
-    .slice(-30)
+    .slice(-40)
     .map((c) => `- Handwriting often looks like "${c.from}" but the real Bengali word in this khata is "${c.to}" (${c.category || "word"}).`)
     .join("\n");
 
@@ -155,11 +296,30 @@ Numeric & alignment rules:
 - Ignore faint bleed-through writing from the reverse side of the paper.`;
 }
 
+app.get("/api/ai-status", (_req, res) => {
+  const keys = collectApiKeys();
+  const now = Date.now();
+  const activeKeyCount = keys.filter(
+    (k) =>
+      !invalidKeyIds.has(getKeyFingerprint(k)) &&
+      (keyCooldownUntil.get(getKeyFingerprint(k)) || 0) <= now
+  ).length;
+
+  res.json({
+    configuredKeyCount: keys.length,
+    activeKeyCount,
+    activeModel: preferredModelId,
+    models: MODEL_POOL.map((m) => m.id),
+  });
+});
+
 app.post("/api/analyze-ledger", async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    const apiKeys = collectApiKeys();
+    if (apiKeys.length === 0) {
       return res.status(500).json({
-        error: "GEMINI_API_KEY কনফিগার করা নেই। Settings > Secrets প্যানেলে API কী সেট করুন।",
+        error:
+          "কোনো GEMINI_API_KEY কনফিগার করা নেই। Render বা Settings > Environment-এ GEMINI_API_KEY সেট করুন।",
       });
     }
 
@@ -192,53 +352,123 @@ app.post("/api/analyze-ledger", async (req, res) => {
       return res.status(400).json({ error: "অনুগ্রহ করে একটি বৈধ খাতার ছবি দিন।" });
     }
 
-    const interaction = await ai.interactions.create({
-      model: "gemini-4-hydrogen",
-      system_instruction: buildSystemInstruction(glossary),
-      generation_config: {
-        thinking_level: "high",
-      },
-      input: [
-        {
-          type: "image",
-          mime_type: mimeType,
-          data: base64Data,
-        },
-        {
-          type: "text",
-          text: "এই হাতে লেখা বাংলা কাপড়ের খাতার পৃষ্ঠাটি খুব মনোযোগ দিয়ে পড়ো। পার্টির নাম, কর্নারে ছোট নোট (যেমন ওড়না), সিরিয়াল নাম্বার, কোয়ালিটি, কালার (যেমন মাষ্টার, মিষ্টি, কালো, লাক্স, বিস্কুট) এবং ডানদিকের 'গজ' কলামের প্রতিটি সংখ্যা JSON আকারে বের করে দাও।",
-        },
-      ],
-      response_format: {
-        type: "text",
-        mime_type: "application/json",
-        schema: LEDGER_SCHEMA,
-      },
-      store: false,
-    });
+    const systemInstruction = buildSystemInstruction(glossary);
+    const now = Date.now();
+    const orderedModels = buildOrderedModels(now);
+    const orderedKeyIndices = buildOrderedKeyIndices(apiKeys, now);
 
-    const rawText = interaction.output_text?.trim();
-    if (!rawText) {
-      return res.status(502).json({
-        error: "ছবি থেকে তথ্য পড়া যায়নি। অনুগ্রহ করে আরও স্পষ্ট ছবি আপলোড করুন।",
+    let lastStatus = 500;
+    let lastErrorMessage = "ছবি বিশ্লেষণ করতে সমস্যা হয়েছে।";
+    const triedPairs = new Set<string>();
+
+    // Iterate active/healthy model first across all available keys, then fallback to next model across keys
+    for (const modelConfig of orderedModels) {
+      for (const kIdx of orderedKeyIndices) {
+        const apiKey = apiKeys[kIdx];
+        const keyFp = getKeyFingerprint(apiKey);
+        const pairKey = `${keyFp}::${modelConfig.id}`;
+        if (triedPairs.has(pairKey)) continue;
+        triedPairs.add(pairKey);
+
+        try {
+          const client = getClientForKey(apiKey);
+          const interaction = await client.interactions.create({
+            model: modelConfig.id,
+            system_instruction: systemInstruction,
+            generation_config: {
+              thinking_level: modelConfig.thinkingLevel,
+            },
+            input: [
+              {
+                type: "image",
+                mime_type: mimeType,
+                data: base64Data,
+              },
+              {
+                type: "text",
+                text: "এই হাতে লেখা বাংলা কাপড়ের খাতার পৃষ্ঠাটি খুব মনোযোগ দিয়ে পড়ো। পার্টির নাম, কর্নারে ছোট নোট (যেমন ওড়না), সিরিয়াল নাম্বার, কোয়ালিটি, কালার (যেমন মাষ্টার, মিষ্টি, কালো, লাক্স, বিস্কুট) এবং ডানদিকের 'গজ' কলামের প্রতিটি সংখ্যা JSON আকারে বের করে দাও।",
+              },
+            ],
+            response_format: {
+              type: "text",
+              mime_type: "application/json",
+              schema: LEDGER_SCHEMA,
+            },
+            store: false,
+          });
+
+          const rawText = interaction.output_text?.trim();
+          if (!rawText) {
+            lastStatus = 502;
+            lastErrorMessage = "ছবি থেকে তথ্য পড়া যায়নি।";
+            continue;
+          }
+
+          const parsed = JSON.parse(rawText);
+
+          // Promote this healthy, active model & key so subsequent requests start here immediately
+          preferredModelId = modelConfig.id;
+          preferredKeyIndex = kIdx;
+          modelCooldownUntil.delete(modelConfig.id);
+          keyCooldownUntil.delete(keyFp);
+          invalidKeyIds.delete(keyFp);
+
+          return res.json(parsed);
+        } catch (attemptErr: unknown) {
+          const { status, message } = getErrorStatusAndMessage(attemptErr);
+          lastStatus = status;
+          lastErrorMessage = message;
+
+          console.warn(
+            `[AI Pool] Attempt failed (model=${modelConfig.id}, keyIndex=${kIdx + 1}/${apiKeys.length}, status=${status}): ${message}`
+          );
+
+          if (status === 400 || status === 403) {
+            // Specific key is invalid/denied -> mark key invalid and try remaining keys for the same active model
+            invalidKeyIds.add(keyFp);
+            continue;
+          }
+
+          if (status === 429) {
+            // Rate-limit on this API key -> cool down this key and try next key with the same active model
+            keyCooldownUntil.set(keyFp, Date.now() + KEY_COOLDOWN_MS);
+            continue;
+          }
+
+          if (status === 503 || status === 404) {
+            // Model overloaded / unavailable globally -> cool down this model and immediately switch to next model!
+            modelCooldownUntil.set(modelConfig.id, Date.now() + MODEL_COOLDOWN_MS);
+            break;
+          }
+        }
+      }
+    }
+
+    if (lastStatus === 403 || lastStatus === 400) {
+      return res.status(403).json({
+        error:
+          "সংযুক্ত কোনো Gemini API কী অনুমোদিত নয় বা মেয়াদোত্তীর্ণ হয়েছে। Render-এর Environment Variables পরীক্ষা করুন।",
+      });
+    }
+    if (lastStatus === 429) {
+      return res.status(429).json({
+        error:
+          "সবগুলো API কী-এর অনুরোধের সীমা এই মুহূর্তে পূর্ণ হয়েছে। ১ মিনিট পর আবার চেষ্টা করুন অথবা নতুন API কী যোগ করুন।",
+      });
+    }
+    if (lastStatus === 503) {
+      return res.status(503).json({
+        error:
+          "সবগুলো AI মডেলেই এই মুহূর্তে অতিরিক্ত চাপ রয়েছে। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।",
       });
     }
 
-    const parsed = JSON.parse(rawText);
-    return res.json(parsed);
+    return res.status(500).json({
+      error: `খাতার ছবি পড়তে সমস্যা হয়েছে: ${lastErrorMessage}`,
+    });
   } catch (err: unknown) {
     console.error("Ledger analysis error:", err);
     const message = err instanceof Error ? err.message : "ছবি বিশ্লেষণ করতে সমস্যা হয়েছে।";
-    if (message.includes("403") || message.includes("PERMISSION_DENIED") || message.includes("API_KEY_INVALID")) {
-      return res.status(403).json({
-        error: "API কী সঠিক নয় বা অনুমোদিত নয়। অনুগ্রহ করে Settings > Secrets প্যানেল পরীক্ষা করুন।",
-      });
-    }
-    if (message.includes("429") || message.includes("RESOURCE_EXHAUSTED")) {
-      return res.status(429).json({
-        error: "এই মুহূর্তে অনুরোধের সীমা পূর্ণ হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।",
-      });
-    }
     return res.status(500).json({
       error: `খাতার ছবি পড়তে সমস্যা হয়েছে: ${message}`,
     });
@@ -262,7 +492,10 @@ async function startServer() {
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running on http://0.0.0.0:${PORT}`);
+    const keys = collectApiKeys();
+    console.log(
+      `Server running on http://0.0.0.0:${PORT} (Gemini API keys configured: ${keys.length}, models: ${MODEL_POOL.map((m) => m.id).join(" -> ")})`
+    );
   });
 }
 
