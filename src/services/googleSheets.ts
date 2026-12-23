@@ -1,0 +1,468 @@
+import type {
+  CorrectionRule,
+  GlossaryCategory,
+  LearningGlossary,
+  LedgerPage,
+  SheetLedgerRecord,
+} from "../types/ledger";
+import {
+  parseFlexNumber,
+  sumColorCutPieces,
+  sumColorYards,
+  toEnglishDigits,
+} from "../utils/bengaliNumbers";
+
+export const SPREADSHEET_TITLE = "খাতা হিসাব — কাপড়ের রেজিস্টার";
+export const LEDGER_TAB = "হিসাব";
+export const GLOSSARY_TAB = "শব্দকোষ";
+
+export class UnauthorizedWorkspaceError extends Error {
+  constructor(
+    message = "Google সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে আবার সাইন ইন করুন।"
+  ) {
+    super(message);
+    this.name = "UnauthorizedWorkspaceError";
+  }
+}
+
+export class InsufficientScopeError extends Error {
+  constructor(
+    message = "Google Sheets ও Drive-এ লেখার অনুমতি প্রয়োজন। অনুগ্রহ করে আবার সাইন ইন করে অনুমতি দিন।"
+  ) {
+    super(message);
+    this.name = "InsufficientScopeError";
+  }
+}
+
+async function googleFetch(
+  url: string,
+  accessToken: string,
+  options: RequestInit = {}
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+  };
+  if (options.body) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      ...headers,
+      ...(options.headers as Record<string, string> | undefined),
+    },
+  });
+
+  if (res.status === 401) {
+    throw new UnauthorizedWorkspaceError();
+  }
+
+  if (res.status === 403) {
+    const cloned = res.clone();
+    try {
+      const bodyText = await cloned.text();
+      if (
+        bodyText.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT") ||
+        bodyText.includes("insufficientPermissions") ||
+        bodyText.includes("Request had insufficient authentication scopes")
+      ) {
+        throw new InsufficientScopeError();
+      }
+    } catch (e) {
+      if (e instanceof InsufficientScopeError) throw e;
+    }
+  }
+
+  return res;
+}
+
+const LEDGER_HEADERS = [
+  "তারিখ",
+  "পার্টির নাম",
+  "বিবরণ",
+  "সিরিয়াল নাম্বার",
+  "কোয়ালিটি",
+  "কালার",
+  "বান্ডিলসমূহ (গজ)",
+  "বান্ডিল সংখ্যা",
+  "মোট গজ",
+  "কাট পিছ",
+  "সংরক্ষণের সময়",
+  "পৃষ্ঠা আইডি",
+];
+
+const GLOSSARY_HEADERS = ["ধরন", "ভুল লেখা", "সঠিক লেখা", "তারিখ"];
+
+async function ensureTabsAndHeaders(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<void> {
+  const metaRes = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties.title`,
+    accessToken
+  );
+  if (!metaRes.ok) {
+    throw new Error("Google Sheet তথ্য পড়া যায়নি।");
+  }
+  const meta = (await metaRes.json()) as {
+    sheets?: Array<{ properties?: { title?: string } }>;
+  };
+  const existingTitles = new Set(
+    (meta.sheets || []).map((s) => s.properties?.title).filter(Boolean)
+  );
+
+  const addSheetRequests: Array<{ addSheet: { properties: { title: string } } }> = [];
+  if (!existingTitles.has(LEDGER_TAB)) {
+    addSheetRequests.push({ addSheet: { properties: { title: LEDGER_TAB } } });
+  }
+  if (!existingTitles.has(GLOSSARY_TAB)) {
+    addSheetRequests.push({ addSheet: { properties: { title: GLOSSARY_TAB } } });
+  }
+
+  if (addSheetRequests.length > 0) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+      accessToken,
+      {
+        method: "POST",
+        body: JSON.stringify({ requests: addSheetRequests }),
+      }
+    );
+  }
+
+  const ledgerCheck = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${LEDGER_TAB}!A1:L1`
+    )}`,
+    accessToken
+  );
+  if (ledgerCheck.ok) {
+    const data = (await ledgerCheck.json()) as { values?: string[][] };
+    if (!data.values || data.values.length === 0) {
+      await googleFetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+          `${LEDGER_TAB}!A1:L1`
+        )}?valueInputOption=USER_ENTERED`,
+        accessToken,
+        {
+          method: "PUT",
+          body: JSON.stringify({ values: [LEDGER_HEADERS] }),
+        }
+      );
+    }
+  }
+
+  const glossaryCheck = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${GLOSSARY_TAB}!A1:D1`
+    )}`,
+    accessToken
+  );
+  if (glossaryCheck.ok) {
+    const data = (await glossaryCheck.json()) as { values?: string[][] };
+    if (!data.values || data.values.length === 0) {
+      await googleFetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+          `${GLOSSARY_TAB}!A1:D1`
+        )}?valueInputOption=USER_ENTERED`,
+        accessToken,
+        {
+          method: "PUT",
+          body: JSON.stringify({ values: [GLOSSARY_HEADERS] }),
+        }
+      );
+    }
+  }
+}
+
+export async function findOrCreateLedgerSpreadsheet(
+  accessToken: string,
+  preferredId?: string | null
+): Promise<{ spreadsheetId: string; spreadsheetUrl: string }> {
+  if (preferredId) {
+    const check = await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${preferredId}?fields=spreadsheetId,spreadsheetUrl`,
+      accessToken
+    );
+    if (check.ok) {
+      const data = (await check.json()) as {
+        spreadsheetId: string;
+        spreadsheetUrl: string;
+      };
+      await ensureTabsAndHeaders(accessToken, data.spreadsheetId);
+      return data;
+    }
+  }
+
+  const query = encodeURIComponent(
+    `name = '${SPREADSHEET_TITLE}' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false`
+  );
+  const driveRes = await googleFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${query}&fields=files(id,name,webViewLink)&orderBy=modifiedTime desc&pageSize=1`,
+    accessToken
+  );
+
+  if (driveRes.ok) {
+    const driveData = (await driveRes.json()) as {
+      files?: Array<{ id: string; webViewLink?: string }>;
+    };
+    const found = driveData.files?.[0];
+    if (found?.id) {
+      await ensureTabsAndHeaders(accessToken, found.id);
+      return {
+        spreadsheetId: found.id,
+        spreadsheetUrl:
+          found.webViewLink ||
+          `https://docs.google.com/spreadsheets/d/${found.id}`,
+      };
+    }
+  }
+
+  const createRes = await googleFetch(
+    "https://sheets.googleapis.com/v4/spreadsheets",
+    accessToken,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        properties: { title: SPREADSHEET_TITLE },
+        sheets: [
+          {
+            properties: {
+              title: LEDGER_TAB,
+              gridProperties: { frozenRowCount: 1 },
+            },
+          },
+          {
+            properties: {
+              title: GLOSSARY_TAB,
+              gridProperties: { frozenRowCount: 1 },
+            },
+          },
+        ],
+      }),
+    }
+  );
+
+  if (!createRes.ok) {
+    const errText = await createRes.text();
+    throw new Error(`নতুন Google Sheet তৈরি করা যায়নি: ${errText}`);
+  }
+
+  const created = (await createRes.json()) as {
+    spreadsheetId: string;
+    spreadsheetUrl: string;
+  };
+  await ensureTabsAndHeaders(accessToken, created.spreadsheetId);
+  return created;
+}
+
+export async function appendLedgerPageToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  page: LedgerPage
+): Promise<number> {
+  const savedAt = new Date().toISOString();
+  const rows: Array<Array<string | number>> = [];
+
+  for (const party of page.parties) {
+    for (const color of party.colors) {
+      const bundlesStr = color.rows.map((r) => String(r.yards)).join(", ");
+      const totalYards = sumColorYards(color);
+      const totalCut = sumColorCutPieces(color);
+      rows.push([
+        page.date || "",
+        party.partyName || "",
+        party.itemNote || "",
+        party.serialNumber || "",
+        party.quality || "",
+        color.colorName || "",
+        bundlesStr,
+        color.rows.length,
+        totalYards,
+        totalCut,
+        savedAt,
+        page.id,
+      ]);
+    }
+  }
+
+  if (rows.length === 0) {
+    return 0;
+  }
+
+  const appendRes = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${LEDGER_TAB}!A:L`
+    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    accessToken,
+    {
+      method: "POST",
+      body: JSON.stringify({ values: rows }),
+    }
+  );
+
+  if (!appendRes.ok) {
+    const errText = await appendRes.text();
+    throw new Error(`Google Sheet-এ তথ্য সেভ করা যায়নি: ${errText}`);
+  }
+
+  return rows.length;
+}
+
+export async function fetchLedgerRecordsFromSheet(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<SheetLedgerRecord[]> {
+  const res = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${LEDGER_TAB}!A2:L`
+    )}`,
+    accessToken
+  );
+  if (!res.ok) {
+    throw new Error("Google Sheet থেকে হিসাবের তালিকা আনা যায়নি।");
+  }
+  const data = (await res.json()) as { values?: string[][] };
+  const rawRows = data.values || [];
+
+  return rawRows
+    .map((cells, idx): SheetLedgerRecord => {
+      const bundlesText = cells[6] || "";
+      const bundles = bundlesText
+        .split(/[,+\s]+/)
+        .map((part) => parseFlexNumber(part))
+        .filter((n): n is number => n !== null);
+
+      const bundleCount =
+        parseFlexNumber(cells[7] || "") ?? bundles.length;
+      const totalYards =
+        parseFlexNumber(cells[8] || "") ??
+        bundles.reduce((a, b) => a + b, 0);
+      const totalCutPieces = parseFlexNumber(cells[9] || "") ?? 0;
+
+      return {
+        rowIndex: idx + 2,
+        date: cells[0] || "",
+        partyName: cells[1] || "",
+        itemNote: cells[2] || "",
+        serialNumber: cells[3] || "",
+        quality: cells[4] || "",
+        colorName: cells[5] || "",
+        bundles,
+        bundleCount,
+        totalYards,
+        totalCutPieces,
+        savedAt: cells[10] || "",
+        pageId: cells[11] || "",
+      };
+    })
+    .filter((r) => r.partyName || r.serialNumber || r.colorName);
+}
+
+export async function syncCorrectionsToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  glossary: LearningGlossary
+): Promise<void> {
+  const rows: string[][] = [GLOSSARY_HEADERS];
+  for (const rule of glossary.corrections) {
+    rows.push([
+      rule.category,
+      rule.from,
+      rule.to,
+      rule.updatedAt || new Date().toISOString(),
+    ]);
+  }
+  for (const p of glossary.knownParties) {
+    rows.push(["known_party", "", p, ""]);
+  }
+  for (const c of glossary.knownColors) {
+    rows.push(["known_color", "", c, ""]);
+  }
+  for (const n of glossary.knownNotes) {
+    rows.push(["known_note", "", n, ""]);
+  }
+  for (const q of glossary.knownQualities) {
+    rows.push(["known_quality", "", q, ""]);
+  }
+
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${GLOSSARY_TAB}!A1:D`
+    )}:clear`,
+    accessToken,
+    { method: "POST" }
+  );
+
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${GLOSSARY_TAB}!A1:D${rows.length}`
+    )}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: "PUT",
+      body: JSON.stringify({ values: rows }),
+    }
+  );
+}
+
+export async function fetchGlossaryFromSheet(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<Partial<LearningGlossary> | null> {
+  const res = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${GLOSSARY_TAB}!A2:D`
+    )}`,
+    accessToken
+  );
+  if (!res.ok) return null;
+  const data = (await res.json()) as { values?: string[][] };
+  const rawRows = data.values || [];
+  if (rawRows.length === 0) return null;
+
+  const corrections: CorrectionRule[] = [];
+  const knownParties: string[] = [];
+  const knownColors: string[] = [];
+  const knownNotes: string[] = [];
+  const knownQualities: string[] = [];
+
+  rawRows.forEach((cells, idx) => {
+    const kind = (cells[0] || "").trim();
+    const fromVal = (cells[1] || "").trim();
+    const toVal = (cells[2] || "").trim();
+    const updatedAt = (cells[3] || "").trim();
+
+    if (!toVal) return;
+
+    if (kind === "known_party") {
+      if (!knownParties.includes(toVal)) knownParties.push(toVal);
+    } else if (kind === "known_color") {
+      if (!knownColors.includes(toVal)) knownColors.push(toVal);
+    } else if (kind === "known_note") {
+      if (!knownNotes.includes(toVal)) knownNotes.push(toVal);
+    } else if (kind === "known_quality") {
+      if (!knownQualities.includes(toVal)) knownQualities.push(toVal);
+    } else if (
+      (kind === "party" || kind === "color" || kind === "note" || kind === "quality") &&
+      fromVal
+    ) {
+      corrections.push({
+        id: `sheet_corr_${idx}_${toEnglishDigits(toVal)}`,
+        category: kind as GlossaryCategory,
+        from: fromVal,
+        to: toVal,
+        updatedAt,
+      });
+    }
+  });
+
+  return {
+    knownParties,
+    knownColors,
+    knownNotes,
+    knownQualities,
+    corrections,
+  };
+}

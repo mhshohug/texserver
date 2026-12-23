@@ -1,0 +1,166 @@
+import type {
+  AnalyzedLedgerResponse,
+  LearningGlossary,
+  LedgerPage,
+} from "../types/ledger";
+
+export function createId(prefix: string): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export function normalizeAnalyzedLedger(
+  data: AnalyzedLedgerResponse,
+  imageUrl: string | null,
+  title?: string
+): LedgerPage {
+  return {
+    id: createId("page"),
+    title: title || (data.date ? `খাতা · ${data.date}` : "নতুন খাতার হিসাব"),
+    date: data.date || "",
+    imageUrl,
+    isSample: false,
+    createdAt: new Date().toISOString(),
+    parties: (data.parties || []).map((p) => ({
+      id: createId("party"),
+      partyName: p.partyName || "অজানা পার্টি",
+      aiOriginalParty: p.partyName || "",
+      itemNote: p.itemNote || "",
+      aiOriginalNote: p.itemNote || "",
+      serialNumber: p.serialNumber || "",
+      quality: p.quality || "",
+      colors: (p.colors || []).map((c) => ({
+        id: createId("color"),
+        colorName: c.colorName || "অজানা কালার",
+        aiOriginalColor: c.colorName || "",
+        rows: (c.rows || []).map((r) => ({
+          id: createId("row"),
+          meter: typeof r.meter === "number" ? r.meter : null,
+          cutPiece: typeof r.cutPiece === "number" ? r.cutPiece : null,
+          yards: Number.isFinite(r.yards) ? r.yards : 0,
+          uncertain: Boolean(r.uncertain),
+        })),
+      })),
+    })),
+  };
+}
+
+export const DEFAULT_GLOSSARY: LearningGlossary = {
+  knownParties: ["সুজিত", "মিনার", "মিম"],
+  knownColors: ["মাষ্টার", "মিষ্টি", "কালো", "লাক্স", "বিস্কুট"],
+  knownNotes: ["ওড়না"],
+  knownQualities: ["৫০×৫০", "৬০×৮০"],
+  corrections: [
+    {
+      id: "corr_mim",
+      category: "party",
+      from: "লিপন",
+      to: "মিম",
+      updatedAt: "2026-12-23T10:22:48.000Z",
+    },
+    {
+      id: "corr_orna",
+      category: "note",
+      from: "নতুন",
+      to: "ওড়না",
+      updatedAt: "2026-12-23T10:22:48.000Z",
+    },
+    {
+      id: "corr_lux",
+      category: "color",
+      from: "লাল",
+      to: "লাক্স",
+      updatedAt: "2026-12-23T10:22:48.000Z",
+    },
+  ],
+};
+
+export const SAMPLE_LEDGER_PAGE: LedgerPage = {
+  id: "sample_23_12_26",
+  title: "নমুনা খাতা · ২৩-১২-২৬",
+  date: "২৩-১২-২৬",
+  imageUrl: "/assets/aistudio/IMG_20261223_102248_7a0d91ab.jpg",
+  isSample: true,
+  createdAt: "2026-12-23T10:22:48.000Z",
+  parties: [
+    {
+      id: "p_sujit",
+      partyName: "সুজিত",
+      itemNote: "",
+      serialNumber: "L-৬৯০",
+      quality: "৫০×৫০",
+      colors: [
+        {
+          id: "c_sujit_master",
+          colorName: "মাষ্টার",
+          rows: [
+            { id: "r_1", meter: 165, cutPiece: 5, yards: 160, uncertain: false },
+          ],
+        },
+        {
+          id: "c_sujit_misti",
+          colorName: "মিষ্টি",
+          rows: [
+            { id: "r_2", meter: 356, cutPiece: null, yards: 356, uncertain: false },
+            { id: "r_3", meter: 424, cutPiece: 4, yards: 420, uncertain: false },
+          ],
+        },
+      ],
+    },
+    {
+      id: "p_minar",
+      partyName: "মিনার",
+      itemNote: "",
+      serialNumber: "L-৭৪৯",
+      quality: "৬০×৮০",
+      colors: [
+        {
+          id: "c_minar_black",
+          colorName: "কালো",
+          rows: [
+            { id: "r_4", meter: 350, cutPiece: null, yards: 350, uncertain: false },
+            { id: "r_5", meter: 354, cutPiece: null, yards: 354, uncertain: false },
+            { id: "r_6", meter: 392, cutPiece: null, yards: 392, uncertain: false },
+            { id: "r_7", meter: 356, cutPiece: null, yards: 356, uncertain: false },
+            { id: "r_8", meter: 350, cutPiece: null, yards: 350, uncertain: false },
+            { id: "r_9", meter: 352, cutPiece: null, yards: 352, uncertain: false },
+            { id: "r_10", meter: 354, cutPiece: null, yards: 354, uncertain: false },
+            { id: "r_11", meter: 358, cutPiece: null, yards: 358, uncertain: false },
+            { id: "r_12", meter: 350, cutPiece: 2, yards: 348, uncertain: false },
+            { id: "r_13", meter: 354, cutPiece: null, yards: 354, uncertain: false },
+            { id: "r_14", meter: 200, cutPiece: null, yards: 200, uncertain: false },
+          ],
+        },
+      ],
+    },
+    {
+      id: "p_mim",
+      partyName: "মিম",
+      itemNote: "ওড়না",
+      serialNumber: "L-৭২৯",
+      quality: "৬০×৮০",
+      colors: [
+        {
+          id: "c_mim_lux",
+          colorName: "লাক্স",
+          rows: [
+            { id: "r_15", meter: 330, cutPiece: null, yards: 330, uncertain: false },
+            { id: "r_16", meter: 358, cutPiece: null, yards: 358, uncertain: false },
+            { id: "r_17", meter: 338, cutPiece: null, yards: 338, uncertain: false },
+            { id: "r_18", meter: 334, cutPiece: null, yards: 334, uncertain: false },
+            { id: "r_19", meter: 350, cutPiece: null, yards: 350, uncertain: false },
+            { id: "r_20", meter: 362, cutPiece: 4, yards: 358, uncertain: false },
+          ],
+        },
+        {
+          id: "c_mim_biscuit",
+          colorName: "বিস্কুট",
+          rows: [
+            { id: "r_21", meter: 334, cutPiece: null, yards: 334, uncertain: false },
+            { id: "r_22", meter: 380, cutPiece: null, yards: 380, uncertain: false },
+            { id: "r_23", meter: 334, cutPiece: null, yards: 334, uncertain: false },
+          ],
+        },
+      ],
+    },
+  ],
+};

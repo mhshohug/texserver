@@ -1,0 +1,1499 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { User } from "firebase/auth";
+import {
+  AlertCircle,
+  BookOpen,
+  CheckCircle2,
+  ExternalLink,
+  FileSpreadsheet,
+  Loader2,
+  LogOut,
+  Plus,
+} from "lucide-react";
+import { TopBar, type AppView } from "./components/TopBar";
+import { SummaryStrip } from "./components/SummaryStrip";
+import { ImageViewerPane } from "./components/ImageViewerPane";
+import { PartyCard } from "./components/PartyCard";
+import { UploadModal } from "./components/UploadModal";
+import { SavedLedgersView } from "./components/SavedLedgersView";
+import { ConnectGoogleScreen } from "./components/ConnectGoogleScreen";
+import { ConfirmSheetModal } from "./components/ConfirmSheetModal";
+import { SheetSearchView } from "./components/SheetSearchView";
+import {
+  DEFAULT_GLOSSARY,
+  SAMPLE_LEDGER_PAGE,
+  createId,
+  normalizeAnalyzedLedger,
+} from "./data/sampleLedger";
+import type {
+  AnalyzedLedgerResponse,
+  DigitMode,
+  GlossaryCategory,
+  LearningGlossary,
+  LedgerPage,
+  LedgerParty,
+  SheetLedgerRecord,
+} from "./types/ledger";
+import {
+  buildCsvContent,
+  buildSummaryText,
+  formatNumber,
+  formatPlainNumber,
+  getColorSwatchHex,
+  sumColorYards,
+  sumPageYards,
+  sumPartyYards,
+} from "./utils/bengaliNumbers";
+import {
+  clearCachedToken,
+  googleSignIn,
+  initAuth,
+  logout,
+  mapFirebaseAuthError,
+} from "./services/googleAuth";
+import {
+  InsufficientScopeError,
+  SPREADSHEET_TITLE,
+  UnauthorizedWorkspaceError,
+  appendLedgerPageToSheet,
+  fetchGlossaryFromSheet,
+  fetchLedgerRecordsFromSheet,
+  findOrCreateLedgerSpreadsheet,
+  syncCorrectionsToSheet,
+} from "./services/googleSheets";
+
+const STORAGE_KEY = "khata_hisab_pages_v2";
+const ACTIVE_ID_KEY = "khata_hisab_active_id_v1";
+const DIGIT_MODE_KEY = "khata_hisab_digit_mode_v1";
+const GLOSSARY_KEY = "khata_hisab_glossary_v1";
+
+function getUserSheetStorageKey(uid: string): string {
+  return `khata_hisab_sheet_id_${uid}`;
+}
+
+function loadInitialPages(): LedgerPage[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as LedgerPage[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return [SAMPLE_LEDGER_PAGE];
+}
+
+function loadInitialGlossary(): LearningGlossary {
+  try {
+    const raw = localStorage.getItem(GLOSSARY_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as LearningGlossary;
+      if (parsed && Array.isArray(parsed.corrections)) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return DEFAULT_GLOSSARY;
+}
+
+function collectPendingCorrections(
+  page: LedgerPage,
+  glossary: LearningGlossary
+): LearningGlossary {
+  const nextParties = new Set(glossary.knownParties);
+  const nextColors = new Set(glossary.knownColors);
+  const nextNotes = new Set(glossary.knownNotes);
+  const nextQualities = new Set(glossary.knownQualities);
+  const nextCorrections = [...glossary.corrections];
+
+  const addCorrection = (
+    category: GlossaryCategory,
+    fromVal: string | undefined,
+    toVal: string | undefined
+  ) => {
+    const fromClean = (fromVal || "").trim();
+    const toClean = (toVal || "").trim();
+    if (!fromClean || !toClean || fromClean === toClean) return;
+    const exists = nextCorrections.some(
+      (c) =>
+        c.category === category && c.from === fromClean && c.to === toClean
+    );
+    if (!exists) {
+      nextCorrections.push({
+        id: createId("corr"),
+        category,
+        from: fromClean,
+        to: toClean,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  };
+
+  for (const party of page.parties) {
+    if (party.partyName.trim()) nextParties.add(party.partyName.trim());
+    if (party.itemNote?.trim()) nextNotes.add(party.itemNote.trim());
+    if (party.quality.trim()) nextQualities.add(party.quality.trim());
+
+    addCorrection("party", party.aiOriginalParty, party.partyName);
+    addCorrection("note", party.aiOriginalNote, party.itemNote);
+
+    for (const color of party.colors) {
+      if (color.colorName.trim()) nextColors.add(color.colorName.trim());
+      addCorrection("color", color.aiOriginalColor, color.colorName);
+    }
+  }
+
+  return {
+    knownParties: Array.from(nextParties),
+    knownColors: Array.from(nextColors),
+    knownNotes: Array.from(nextNotes),
+    knownQualities: Array.from(nextQualities),
+    corrections: nextCorrections,
+  };
+}
+
+function countNewCorrections(
+  page: LedgerPage,
+  glossary: LearningGlossary
+): number {
+  const updated = collectPendingCorrections(page, glossary);
+  return Math.max(0, updated.corrections.length - glossary.corrections.length);
+}
+
+export default function App() {
+  // Google Auth state
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [needsAuth, setNeedsAuth] = useState(true);
+  const [token, setToken] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [existingEmail, setExistingEmail] = useState<string | null>(null);
+  const [forceConsentNextLogin, setForceConsentNextLogin] = useState(false);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  // Google Sheets state
+  const [spreadsheetId, setSpreadsheetId] = useState<string | null>(null);
+  const [spreadsheetUrl, setSpreadsheetUrl] = useState<string | null>(null);
+  const [sheetRecords, setSheetRecords] = useState<SheetLedgerRecord[]>([]);
+  const [isLoadingSheet, setIsLoadingSheet] = useState(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
+  const [isSavingToSheet, setIsSavingToSheet] = useState(false);
+  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+
+  // Local Ledger & AI Learning Glossary state
+  const [pages, setPages] = useState<LedgerPage[]>(loadInitialPages);
+  const [activePageId, setActivePageId] = useState<string>(() => {
+    try {
+      const savedId = localStorage.getItem(ACTIVE_ID_KEY);
+      if (savedId) return savedId;
+    } catch {
+      // Ignore
+    }
+    return SAMPLE_LEDGER_PAGE.id;
+  });
+  const [glossary, setGlossary] = useState<LearningGlossary>(loadInitialGlossary);
+  const [learnedNotice, setLearnedNotice] = useState<string | null>(null);
+  const learnedTimerRef = useRef<number | null>(null);
+
+  const [digitMode, setDigitMode] = useState<DigitMode>(() => {
+    try {
+      const saved = localStorage.getItem(DIGIT_MODE_KEY);
+      if (saved === "en" || saved === "bn") return saved;
+    } catch {
+      // Ignore
+    }
+    return "bn";
+  });
+
+  const [activeView, setActiveView] = useState<AppView>("workspace");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+
+  const activePage = useMemo(
+    () => pages.find((p) => p.id === activePageId) ?? pages[0],
+    [pages, activePageId]
+  );
+
+  const showLearnedNotice = useCallback((message: string) => {
+    setLearnedNotice(message);
+    if (learnedTimerRef.current) {
+      window.clearTimeout(learnedTimerRef.current);
+    }
+    learnedTimerRef.current = window.setTimeout(() => {
+      setLearnedNotice(null);
+    }, 3500);
+  }, []);
+
+  const handleWorkspaceError = useCallback((err: unknown): string => {
+    if (err instanceof InsufficientScopeError) {
+      clearCachedToken();
+      setToken(null);
+      setForceConsentNextLogin(true);
+      setNeedsAuth(true);
+      setAuthNotice(err.message);
+      return err.message;
+    }
+    if (err instanceof UnauthorizedWorkspaceError) {
+      clearCachedToken();
+      setToken(null);
+      setNeedsAuth(true);
+      setAuthNotice(err.message);
+      return err.message;
+    }
+    return err instanceof Error
+      ? err.message
+      : "Google Sheets-এর সাথে সংযোগে সমস্যা হয়েছে।";
+  }, []);
+
+  const loadWorkspaceData = useCallback(
+    async (accessToken: string, userUid: string) => {
+      setIsLoadingSheet(true);
+      setSheetError(null);
+      try {
+        let savedSheetId: string | null = null;
+        try {
+          savedSheetId = localStorage.getItem(getUserSheetStorageKey(userUid));
+        } catch {
+          savedSheetId = null;
+        }
+
+        const sheet = await findOrCreateLedgerSpreadsheet(
+          accessToken,
+          savedSheetId
+        );
+        setSpreadsheetId(sheet.spreadsheetId);
+        setSpreadsheetUrl(sheet.spreadsheetUrl);
+        try {
+          localStorage.setItem(
+            getUserSheetStorageKey(userUid),
+            sheet.spreadsheetId
+          );
+        } catch {
+          // Ignore
+        }
+
+        const [records, remoteGlossary] = await Promise.all([
+          fetchLedgerRecordsFromSheet(accessToken, sheet.spreadsheetId),
+          fetchGlossaryFromSheet(accessToken, sheet.spreadsheetId),
+        ]);
+
+        setSheetRecords(records);
+
+        if (remoteGlossary) {
+          setGlossary((prev) => {
+            const mergedCorr = [...prev.corrections];
+            for (const rc of remoteGlossary.corrections || []) {
+              if (
+                !mergedCorr.some(
+                  (c) =>
+                    c.category === rc.category &&
+                    c.from === rc.from &&
+                    c.to === rc.to
+                )
+              ) {
+                mergedCorr.push(rc);
+              }
+            }
+            return {
+              knownParties: Array.from(
+                new Set([
+                  ...prev.knownParties,
+                  ...(remoteGlossary.knownParties || []),
+                ])
+              ),
+              knownColors: Array.from(
+                new Set([
+                  ...prev.knownColors,
+                  ...(remoteGlossary.knownColors || []),
+                ])
+              ),
+              knownNotes: Array.from(
+                new Set([
+                  ...prev.knownNotes,
+                  ...(remoteGlossary.knownNotes || []),
+                ])
+              ),
+              knownQualities: Array.from(
+                new Set([
+                  ...prev.knownQualities,
+                  ...(remoteGlossary.knownQualities || []),
+                ])
+              ),
+              corrections: mergedCorr,
+            };
+          });
+        }
+      } catch (err) {
+        setSheetError(handleWorkspaceError(err));
+      } finally {
+        setIsLoadingSheet(false);
+      }
+    },
+    [handleWorkspaceError]
+  );
+
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      (signedInUser, accessToken) => {
+        setUser(signedInUser);
+        setExistingEmail(signedInUser.email);
+        setToken(accessToken);
+        setNeedsAuth(false);
+        setIsCheckingAuth(false);
+      },
+      (returningUser) => {
+        setUser(null);
+        setExistingEmail(returningUser?.email ?? null);
+        setToken(null);
+        setNeedsAuth(true);
+        setIsCheckingAuth(false);
+      }
+    );
+    return unsubscribe;
+  }, []);
+
+  const handleLogin = async () => {
+    setIsLoggingIn(true);
+    setAuthNotice(null);
+    try {
+      const result = await googleSignIn(forceConsentNextLogin);
+      if (result) {
+        setForceConsentNextLogin(false);
+        setUser(result.user);
+        setExistingEmail(result.user.email);
+        setToken(result.accessToken);
+        setSpreadsheetId(null);
+        setSpreadsheetUrl(null);
+        setNeedsAuth(false);
+        void loadWorkspaceData(result.accessToken, result.user.uid);
+      }
+    } catch (err) {
+      setAuthNotice(mapFirebaseAuthError(err));
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    setUser(null);
+    setExistingEmail(null);
+    setToken(null);
+    setSpreadsheetId(null);
+    setSpreadsheetUrl(null);
+    setNeedsAuth(true);
+    setSheetRecords([]);
+    setSaveSuccessMsg(null);
+  };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(pages));
+    } catch {
+      try {
+        const compact = pages.map((p) =>
+          p.id === activePageId || p.imageUrl?.startsWith("/")
+            ? p
+            : { ...p, imageUrl: null }
+        );
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
+      } catch {
+        // Ignore
+      }
+    }
+  }, [pages, activePageId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ACTIVE_ID_KEY, activePage.id);
+    } catch {
+      // Ignore
+    }
+  }, [activePage.id]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DIGIT_MODE_KEY, digitMode);
+    } catch {
+      // Ignore
+    }
+  }, [digitMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(GLOSSARY_KEY, JSON.stringify(glossary));
+    } catch {
+      // Ignore
+    }
+  }, [glossary]);
+
+  const updateActivePage = (updater: (page: LedgerPage) => LedgerPage) => {
+    setPages((prev) =>
+      prev.map((p) => (p.id === activePage.id ? updater(p) : p))
+    );
+  };
+
+  const persistGlossarySilently = useCallback(
+    (nextGlossary: LearningGlossary) => {
+      if (token && spreadsheetId) {
+        void syncCorrectionsToSheet(token, spreadsheetId, nextGlossary).catch(
+          () => {
+            // Will sync on next manual save if transient error
+          }
+        );
+      }
+    },
+    [token, spreadsheetId]
+  );
+
+  const handleLearnPartyField = (
+    partyId: string,
+    field: "partyName" | "itemNote" | "quality"
+  ) => {
+    const party = activePage.parties.find((p) => p.id === partyId);
+    if (!party) return;
+
+    const value = (party[field] || "").trim();
+    if (!value) return;
+
+    if (field === "partyName") {
+      const orig = (party.aiOriginalParty || "").trim();
+      const isCorrection = Boolean(orig && orig !== value);
+      const isNewWord = !glossary.knownParties.includes(value);
+
+      if (!isCorrection && !isNewWord) return;
+
+      const nextGlossary: LearningGlossary = {
+        ...glossary,
+        knownParties: isNewWord
+          ? [...glossary.knownParties, value]
+          : glossary.knownParties,
+        corrections:
+          isCorrection &&
+          !glossary.corrections.some(
+            (c) => c.category === "party" && c.from === orig && c.to === value
+          )
+            ? [
+                ...glossary.corrections,
+                {
+                  id: createId("corr"),
+                  category: "party",
+                  from: orig,
+                  to: value,
+                  updatedAt: new Date().toISOString(),
+                },
+              ]
+            : glossary.corrections,
+      };
+      setGlossary(nextGlossary);
+      persistGlossarySilently(nextGlossary);
+
+      updateActivePage((p) => ({
+        ...p,
+        parties: p.parties.map((pt) =>
+          pt.id === partyId ? { ...pt, aiOriginalParty: value } : pt
+        ),
+      }));
+
+      showLearnedNotice(
+        isCorrection
+          ? `AI মনে রেখেছে: পার্টির নাম “${orig}” → “${value}”`
+          : `নতুন পার্টির নাম “${value}” শব্দকোষে যুক্ত হয়েছে`
+      );
+    } else if (field === "itemNote") {
+      const orig = (party.aiOriginalNote || "").trim();
+      const isCorrection = Boolean(orig && orig !== value);
+      const isNewWord = !glossary.knownNotes.includes(value);
+
+      if (!isCorrection && !isNewWord) return;
+
+      const nextGlossary: LearningGlossary = {
+        ...glossary,
+        knownNotes: isNewWord
+          ? [...glossary.knownNotes, value]
+          : glossary.knownNotes,
+        corrections:
+          isCorrection &&
+          !glossary.corrections.some(
+            (c) => c.category === "note" && c.from === orig && c.to === value
+          )
+            ? [
+                ...glossary.corrections,
+                {
+                  id: createId("corr"),
+                  category: "note",
+                  from: orig,
+                  to: value,
+                  updatedAt: new Date().toISOString(),
+                },
+              ]
+            : glossary.corrections,
+      };
+      setGlossary(nextGlossary);
+      persistGlossarySilently(nextGlossary);
+
+      updateActivePage((p) => ({
+        ...p,
+        parties: p.parties.map((pt) =>
+          pt.id === partyId ? { ...pt, aiOriginalNote: value } : pt
+        ),
+      }));
+
+      showLearnedNotice(
+        isCorrection
+          ? `AI মনে রেখেছে: বিবরণ “${orig}” → “${value}”`
+          : `নতুন বিবরণ “${value}” শব্দকোষে যুক্ত হয়েছে`
+      );
+    } else if (field === "quality") {
+      if (glossary.knownQualities.includes(value)) return;
+      const nextGlossary: LearningGlossary = {
+        ...glossary,
+        knownQualities: [...glossary.knownQualities, value],
+      };
+      setGlossary(nextGlossary);
+      persistGlossarySilently(nextGlossary);
+      showLearnedNotice(`কোয়ালিটি “${value}” শব্দকোষে যুক্ত হয়েছে`);
+    }
+  };
+
+  const handleLearnColorName = (partyId: string, colorId: string) => {
+    const party = activePage.parties.find((p) => p.id === partyId);
+    const color = party?.colors.find((c) => c.id === colorId);
+    if (!color) return;
+
+    const value = color.colorName.trim();
+    if (!value) return;
+
+    const orig = (color.aiOriginalColor || "").trim();
+    const isCorrection = Boolean(orig && orig !== value);
+    const isNewWord = !glossary.knownColors.includes(value);
+
+    if (!isCorrection && !isNewWord) return;
+
+    const nextGlossary: LearningGlossary = {
+      ...glossary,
+      knownColors: isNewWord
+        ? [...glossary.knownColors, value]
+        : glossary.knownColors,
+      corrections:
+        isCorrection &&
+        !glossary.corrections.some(
+          (c) => c.category === "color" && c.from === orig && c.to === value
+        )
+          ? [
+              ...glossary.corrections,
+              {
+                id: createId("corr"),
+                category: "color",
+                from: orig,
+                to: value,
+                updatedAt: new Date().toISOString(),
+              },
+            ]
+          : glossary.corrections,
+    };
+    setGlossary(nextGlossary);
+    persistGlossarySilently(nextGlossary);
+
+    updateActivePage((p) => ({
+      ...p,
+      parties: p.parties.map((pt) =>
+        pt.id === partyId
+          ? {
+              ...pt,
+              colors: pt.colors.map((c) =>
+                c.id === colorId ? { ...c, aiOriginalColor: value } : c
+              ),
+            }
+          : pt
+      ),
+    }));
+
+    showLearnedNotice(
+      isCorrection
+        ? `AI মনে রেখেছে: কালার “${orig}” → “${value}”`
+        : `নতুন কালার “${value}” শব্দকোষে যুক্ত হয়েছে`
+    );
+  };
+
+  const handleChangeDate = (nextDate: string) => {
+    updateActivePage((p) => ({ ...p, date: nextDate }));
+  };
+
+  const handleAddParty = () => {
+    const newParty: LedgerParty = {
+      id: createId("party"),
+      partyName: "নতুন পার্টি",
+      itemNote: "",
+      serialNumber: "",
+      quality: "",
+      colors: [
+        {
+          id: createId("color"),
+          colorName: "নতুন কালার",
+          rows: [{ id: createId("row"), meter: null, cutPiece: null, yards: 0 }],
+        },
+      ],
+    };
+    updateActivePage((p) => ({
+      ...p,
+      parties: [...p.parties, newParty],
+    }));
+  };
+
+  const handleUpdatePartyField = (
+    partyId: string,
+    field: "partyName" | "itemNote" | "serialNumber" | "quality",
+    value: string
+  ) => {
+    updateActivePage((p) => ({
+      ...p,
+      parties: p.parties.map((party) =>
+        party.id === partyId ? { ...party, [field]: value } : party
+      ),
+    }));
+  };
+
+  const handleDeleteParty = (partyId: string) => {
+    updateActivePage((p) => ({
+      ...p,
+      parties: p.parties.filter((party) => party.id !== partyId),
+    }));
+  };
+
+  const handleAddColor = (partyId: string) => {
+    updateActivePage((p) => ({
+      ...p,
+      parties: p.parties.map((party) =>
+        party.id === partyId
+          ? {
+              ...party,
+              colors: [
+                ...party.colors,
+                {
+                  id: createId("color"),
+                  colorName: "নতুন কালার",
+                  rows: [
+                    {
+                      id: createId("row"),
+                      meter: null,
+                      cutPiece: null,
+                      yards: 0,
+                    },
+                  ],
+                },
+              ],
+            }
+          : party
+      ),
+    }));
+  };
+
+  const handleUpdateColorName = (
+    partyId: string,
+    colorId: string,
+    colorName: string
+  ) => {
+    updateActivePage((p) => ({
+      ...p,
+      parties: p.parties.map((party) =>
+        party.id === partyId
+          ? {
+              ...party,
+              colors: party.colors.map((c) =>
+                c.id === colorId ? { ...c, colorName } : c
+              ),
+            }
+          : party
+      ),
+    }));
+  };
+
+  const handleDeleteColor = (partyId: string, colorId: string) => {
+    updateActivePage((p) => ({
+      ...p,
+      parties: p.parties.map((party) =>
+        party.id === partyId
+          ? {
+              ...party,
+              colors: party.colors.filter((c) => c.id !== colorId),
+            }
+          : party
+      ),
+    }));
+  };
+
+  const handleAddRow = (partyId: string, colorId: string) => {
+    updateActivePage((p) => ({
+      ...p,
+      parties: p.parties.map((party) =>
+        party.id === partyId
+          ? {
+              ...party,
+              colors: party.colors.map((c) =>
+                c.id === colorId
+                  ? {
+                      ...c,
+                      rows: [
+                        ...c.rows,
+                        {
+                          id: createId("row"),
+                          meter: null,
+                          cutPiece: null,
+                          yards: 0,
+                        },
+                      ],
+                    }
+                  : c
+              ),
+            }
+          : party
+      ),
+    }));
+  };
+
+  const handleUpdateRow = (
+    partyId: string,
+    colorId: string,
+    rowId: string,
+    field: "meter" | "cutPiece" | "yards" | "uncertain",
+    value: number | null | boolean
+  ) => {
+    updateActivePage((p) => ({
+      ...p,
+      parties: p.parties.map((party) =>
+        party.id === partyId
+          ? {
+              ...party,
+              colors: party.colors.map((c) =>
+                c.id === colorId
+                  ? {
+                      ...c,
+                      rows: c.rows.map((r) =>
+                        r.id === rowId ? { ...r, [field]: value } : r
+                      ),
+                    }
+                  : c
+              ),
+            }
+          : party
+      ),
+    }));
+  };
+
+  const handleDeleteRow = (
+    partyId: string,
+    colorId: string,
+    rowId: string
+  ) => {
+    updateActivePage((p) => ({
+      ...p,
+      parties: p.parties.map((party) =>
+        party.id === partyId
+          ? {
+              ...party,
+              colors: party.colors.map((c) =>
+                c.id === colorId
+                  ? { ...c, rows: c.rows.filter((r) => r.id !== rowId) }
+                  : c
+              ),
+            }
+          : party
+      ),
+    }));
+  };
+
+  const handleCopySummary = async () => {
+    const text = buildSummaryText(activePage, digitMode);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2200);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  const handleDownloadCsv = () => {
+    const csv = buildCsvContent(activePage);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `khata-hisab-${activePage.date || "ledger"}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleAnalyzeUploadedImage = async (
+    dataUrl: string,
+    fileName: string
+  ) => {
+    setIsScanning(true);
+    setScanError(null);
+    setSaveSuccessMsg(null);
+    try {
+      const response = await fetch("/api/analyze-ledger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageBase64: dataUrl, glossary }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "ছবি পড়তে সমস্যা হয়েছে।");
+      }
+      const cleanName = fileName.replace(/\.[^.]+$/, "");
+      const newPage = normalizeAnalyzedLedger(
+        result as AnalyzedLedgerResponse,
+        dataUrl,
+        result.date ? `খাতা · ${result.date}` : cleanName || "নতুন খাতা"
+      );
+      setPages((prev) => [newPage, ...prev]);
+      setActivePageId(newPage.id);
+      setActiveView("workspace");
+      setUploadOpen(false);
+    } catch (err: unknown) {
+      setScanError(
+        err instanceof Error ? err.message : "ছবি বিশ্লেষণ করতে সমস্যা হয়েছে।"
+      );
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  const handleRescanActivePage = async () => {
+    if (!activePage.imageUrl) return;
+    setIsScanning(true);
+    setScanError(null);
+    setSaveSuccessMsg(null);
+    try {
+      const payload = activePage.imageUrl.startsWith("/assets/aistudio/")
+        ? { sampleAssetPath: activePage.imageUrl, glossary }
+        : { imageBase64: activePage.imageUrl, glossary };
+
+      const response = await fetch("/api/analyze-ledger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "ছবি পড়তে সমস্যা হয়েছে।");
+      }
+      const normalized = normalizeAnalyzedLedger(
+        result as AnalyzedLedgerResponse,
+        activePage.imageUrl,
+        activePage.title
+      );
+      updateActivePage((p) => ({
+        ...p,
+        date: normalized.date || p.date,
+        parties: normalized.parties,
+      }));
+    } catch (err: unknown) {
+      setScanError(
+        err instanceof Error ? err.message : "পুনরায় স্ক্যান করা যায়নি।"
+      );
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  const handleConfirmSaveToSheet = async () => {
+    if (!token || !user) {
+      setConfirmSaveOpen(false);
+      setNeedsAuth(true);
+      return;
+    }
+
+    setIsSavingToSheet(true);
+    setSheetError(null);
+    setSaveSuccessMsg(null);
+
+    try {
+      let savedSheetId = spreadsheetId;
+      if (!savedSheetId) {
+        try {
+          savedSheetId = localStorage.getItem(getUserSheetStorageKey(user.uid));
+        } catch {
+          savedSheetId = null;
+        }
+      }
+
+      const sheet = await findOrCreateLedgerSpreadsheet(token, savedSheetId);
+      setSpreadsheetId(sheet.spreadsheetId);
+      setSpreadsheetUrl(sheet.spreadsheetUrl);
+      try {
+        localStorage.setItem(
+          getUserSheetStorageKey(user.uid),
+          sheet.spreadsheetId
+        );
+      } catch {
+        // Ignore
+      }
+
+      const updatedGlossary = collectPendingCorrections(activePage, glossary);
+      setGlossary(updatedGlossary);
+
+      const addedCount = await appendLedgerPageToSheet(
+        token,
+        sheet.spreadsheetId,
+        activePage
+      );
+      await syncCorrectionsToSheet(token, sheet.spreadsheetId, updatedGlossary);
+
+      const refreshed = await fetchLedgerRecordsFromSheet(
+        token,
+        sheet.spreadsheetId
+      );
+      setSheetRecords(refreshed);
+
+      const savedIso = new Date().toISOString();
+      updateActivePage((p) => ({
+        ...p,
+        savedToSheetAt: savedIso,
+        parties: p.parties.map((party) => ({
+          ...party,
+          aiOriginalParty: party.partyName,
+          aiOriginalNote: party.itemNote,
+          colors: party.colors.map((c) => ({
+            ...c,
+            aiOriginalColor: c.colorName,
+          })),
+        })),
+      }));
+
+      setConfirmSaveOpen(false);
+      setSaveSuccessMsg(
+        `সফলভাবে ${formatPlainNumber(addedCount, digitMode)}টি কালারের হিসাব Google Sheet-এ সেভ হয়েছে।`
+      );
+    } catch (err) {
+      setConfirmSaveOpen(false);
+      setSheetError(handleWorkspaceError(err));
+    } finally {
+      setIsSavingToSheet(false);
+    }
+  };
+
+  const handleRefreshSheet = async () => {
+    if (!token || !user) {
+      setNeedsAuth(true);
+      return;
+    }
+    await loadWorkspaceData(token, user.uid);
+  };
+
+  const handleAddGlossaryRule = async (
+    category: GlossaryCategory,
+    from: string,
+    to: string
+  ) => {
+    const updated: LearningGlossary = {
+      ...glossary,
+      knownParties:
+        category === "party" && !glossary.knownParties.includes(to)
+          ? [...glossary.knownParties, to]
+          : glossary.knownParties,
+      knownColors:
+        category === "color" && !glossary.knownColors.includes(to)
+          ? [...glossary.knownColors, to]
+          : glossary.knownColors,
+      knownNotes:
+        category === "note" && !glossary.knownNotes.includes(to)
+          ? [...glossary.knownNotes, to]
+          : glossary.knownNotes,
+      knownQualities:
+        category === "quality" && !glossary.knownQualities.includes(to)
+          ? [...glossary.knownQualities, to]
+          : glossary.knownQualities,
+      corrections: [
+        ...glossary.corrections,
+        {
+          id: createId("corr"),
+          category,
+          from,
+          to,
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+    };
+    setGlossary(updated);
+    showLearnedNotice(`AI শব্দকোষে যুক্ত হয়েছে: “${from}” → “${to}”`);
+
+    if (token && spreadsheetId) {
+      try {
+        await syncCorrectionsToSheet(token, spreadsheetId, updated);
+      } catch (err) {
+        setSheetError(handleWorkspaceError(err));
+      }
+    }
+  };
+
+  const handleDeleteGlossaryRule = async (ruleId: string) => {
+    const updated: LearningGlossary = {
+      ...glossary,
+      corrections: glossary.corrections.filter((r) => r.id !== ruleId),
+    };
+    setGlossary(updated);
+
+    if (token && spreadsheetId) {
+      try {
+        await syncCorrectionsToSheet(token, spreadsheetId, updated);
+      } catch (err) {
+        setSheetError(handleWorkspaceError(err));
+      }
+    }
+  };
+
+  const handleCreateBlankPage = () => {
+    const blank: LedgerPage = {
+      id: createId("page"),
+      title: `নতুন হিসাব · ${pages.length + 1}`,
+      date: "",
+      imageUrl: null,
+      createdAt: new Date().toISOString(),
+      parties: [
+        {
+          id: createId("party"),
+          partyName: "পার্টির নাম",
+          itemNote: "",
+          serialNumber: "L-",
+          quality: "",
+          colors: [
+            {
+              id: createId("color"),
+              colorName: "কালার",
+              rows: [{ id: createId("row"), meter: null, cutPiece: null, yards: 0 }],
+            },
+          ],
+        },
+      ],
+    };
+    setPages((prev) => [blank, ...prev]);
+    setActivePageId(blank.id);
+    setActiveView("workspace");
+  };
+
+  const handleDeletePage = (pageId: string) => {
+    setPages((prev) => {
+      const filtered = prev.filter((p) => p.id !== pageId);
+      if (filtered.length === 0) return [SAMPLE_LEDGER_PAGE];
+      if (activePageId === pageId) {
+        setActivePageId(filtered[0].id);
+      }
+      return filtered;
+    });
+  };
+
+  const handleResetSample = () => {
+    setPages((prev) => {
+      const withoutSample = prev.filter((p) => p.id !== SAMPLE_LEDGER_PAGE.id);
+      return [SAMPLE_LEDGER_PAGE, ...withoutSample];
+    });
+    setActivePageId(SAMPLE_LEDGER_PAGE.id);
+    setActiveView("workspace");
+  };
+
+  const filteredParties = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return activePage.parties;
+    return activePage.parties.filter((party) => {
+      if (party.partyName.toLowerCase().includes(q)) return true;
+      if (party.itemNote?.toLowerCase().includes(q)) return true;
+      if (party.serialNumber.toLowerCase().includes(q)) return true;
+      if (party.quality.toLowerCase().includes(q)) return true;
+      return party.colors.some((c) => c.colorName.toLowerCase().includes(q));
+    });
+  }, [activePage.parties, searchQuery]);
+
+  if (isCheckingAuth) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3">
+        <Loader2 className="w-7 h-7 text-teal-700 animate-spin" aria-hidden="true" />
+        <p className="text-sm text-slate-600">অ্যাকাউন্ট যাচাই করা হচ্ছে...</p>
+      </div>
+    );
+  }
+
+  if (needsAuth) {
+    return (
+      <ConnectGoogleScreen
+        onSignIn={handleLogin}
+        isSigningIn={isLoggingIn}
+        notice={authNotice}
+        existingEmail={existingEmail}
+      />
+    );
+  }
+
+  const pendingCorrectionCount = countNewCorrections(activePage, glossary);
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+      <TopBar
+        activeView={activeView}
+        onChangeView={setActiveView}
+        onOpenUpload={() => {
+          setScanError(null);
+          setUploadOpen(true);
+        }}
+      />
+
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+        {/* Account & Google Sheet Connection Strip */}
+        <div className="no-print flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-slate-800">
+              {user?.email || user?.displayName || "Google অ্যাকাউন্ট"}
+            </span>
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            {spreadsheetUrl ? (
+              <a
+                href={spreadsheetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-teal-800 hover:underline font-medium"
+              >
+                <span>{SPREADSHEET_TITLE}</span>
+                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+              </a>
+            ) : (
+              <span>{isLoadingSheet ? "Google Sheet সংযুক্ত হচ্ছে..." : SPREADSHEET_TITLE}</span>
+            )}
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            <button
+              type="button"
+              onClick={() => setActiveView("sheets")}
+              className="inline-flex items-center gap-1 text-slate-600 hover:text-teal-800 cursor-pointer"
+            >
+              <BookOpen className="w-3 h-3" aria-hidden="true" />
+              <span>শেখা শব্দ ({formatPlainNumber(glossary.corrections.length, digitMode)})</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="inline-flex items-center gap-1.5 text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>অন্য মেইল / সাইন আউট</span>
+          </button>
+        </div>
+
+        {(scanError || sheetError) && !uploadOpen && (
+          <div className="p-3 rounded-lg bg-red-50 border border-red-200 flex items-center justify-between gap-3 text-xs text-red-800">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-red-600" aria-hidden="true" />
+              <span>{scanError || sheetError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setScanError(null);
+                setSheetError(null);
+              }}
+              className="text-red-700 hover:underline font-medium shrink-0 cursor-pointer"
+            >
+              বন্ধ করুন
+            </button>
+          </div>
+        )}
+
+        {saveSuccessMsg && (
+          <div className="no-print p-3 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-900">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" aria-hidden="true" />
+              <span>{saveSuccessMsg}</span>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setActiveView("sheets")}
+                className="font-semibold text-emerald-800 hover:underline cursor-pointer"
+              >
+                গুগল শিট সার্চে দেখুন
+              </button>
+              <button
+                type="button"
+                onClick={() => setSaveSuccessMsg(null)}
+                className="text-emerald-700 hover:underline cursor-pointer"
+              >
+                বন্ধ করুন
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeView === "sheets" ? (
+          <SheetSearchView
+            records={sheetRecords}
+            spreadsheetUrl={spreadsheetUrl}
+            isLoading={isLoadingSheet}
+            error={sheetError}
+            digitMode={digitMode}
+            glossary={glossary}
+            onRefresh={handleRefreshSheet}
+            onAddGlossaryRule={handleAddGlossaryRule}
+            onDeleteGlossaryRule={handleDeleteGlossaryRule}
+          />
+        ) : activeView === "saved" ? (
+          <SavedLedgersView
+            pages={pages}
+            activePageId={activePage.id}
+            digitMode={digitMode}
+            onSelectPage={(id) => {
+              setActivePageId(id);
+              setActiveView("workspace");
+            }}
+            onDeletePage={handleDeletePage}
+            onCreateBlankPage={handleCreateBlankPage}
+            onResetSample={handleResetSample}
+          />
+        ) : activeView === "photo" ? (
+          <div className="max-w-4xl mx-auto">
+            <ImageViewerPane
+              imageUrl={activePage.imageUrl}
+              title={activePage.title}
+              isScanning={isScanning}
+              onRescan={handleRescanActivePage}
+              onOpenUpload={() => {
+                setScanError(null);
+                setUploadOpen(true);
+              }}
+              fullHeight
+            />
+          </div>
+        ) : (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h1 className="text-2xl font-bold text-slate-900 font-display tracking-tight">
+                  {activePage.title}
+                </h1>
+                <p className="text-sm text-slate-500 mt-0.5">
+                  AI স্ক্যানের পর নাম, বিবরণ বা কালার ঠিক করে দিলেই অ্যাপ তা মনে রাখবে এবং Google Sheets-এ সেভ করবে
+                </p>
+              </div>
+            </div>
+
+            <SummaryStrip
+              page={activePage}
+              digitMode={digitMode}
+              searchQuery={searchQuery}
+              copied={copied}
+              learnedNotice={learnedNotice}
+              onChangeDigitMode={setDigitMode}
+              onChangeSearch={setSearchQuery}
+              onChangeDate={handleChangeDate}
+              onCopySummary={handleCopySummary}
+              onDownloadCsv={handleDownloadCsv}
+              onPrint={() => window.print()}
+              onAddParty={handleAddParty}
+              onSaveToSheet={() => setConfirmSaveOpen(true)}
+            />
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="no-print lg:col-span-5 lg:sticky lg:top-20">
+                <ImageViewerPane
+                  imageUrl={activePage.imageUrl}
+                  title={activePage.title}
+                  isScanning={isScanning}
+                  onRescan={handleRescanActivePage}
+                  onOpenUpload={() => {
+                    setScanError(null);
+                    setUploadOpen(true);
+                  }}
+                />
+              </div>
+
+              <div className="lg:col-span-7 space-y-5">
+                {filteredParties.length === 0 ? (
+                  <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
+                    <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
+                      <FileSpreadsheet className="w-5 h-5" />
+                    </div>
+                    <p className="text-sm font-medium text-slate-800">
+                      {searchQuery
+                        ? "খোঁজার সাথে মেলে এমন কোনো পার্টি বা কালার পাওয়া যায়নি।"
+                        : "এই খাতায় এখনো কোনো পার্টি যোগ করা হয়নি।"}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={
+                        searchQuery ? () => setSearchQuery("") : handleAddParty
+                      }
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>
+                        {searchQuery ? "সব পার্টি দেখুন" : "প্রথম পার্টি যোগ করুন"}
+                      </span>
+                    </button>
+                  </div>
+                ) : (
+                  filteredParties.map((party, idx) => (
+                    <PartyCard
+                      key={party.id}
+                      party={party}
+                      partyIndex={idx}
+                      digitMode={digitMode}
+                      onUpdatePartyField={handleUpdatePartyField}
+                      onLearnPartyField={handleLearnPartyField}
+                      onDeleteParty={handleDeleteParty}
+                      onAddColor={handleAddColor}
+                      onUpdateColorName={handleUpdateColorName}
+                      onLearnColorName={handleLearnColorName}
+                      onDeleteColor={handleDeleteColor}
+                      onAddRow={handleAddRow}
+                      onUpdateRow={handleUpdateRow}
+                      onDeleteRow={handleDeleteRow}
+                    />
+                  ))
+                )}
+
+                {activePage.parties.length > 0 && (
+                  <section
+                    aria-label="সকল পার্টি ও কালারের চূড়ান্ত সারসংক্ষেপ"
+                    className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+                  >
+                    <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between">
+                      <h2 className="text-sm font-bold text-slate-900 font-display">
+                        চূড়ান্ত হিসাব সারসংক্ষেপ (পার্টি ও কালার অনুযায়ী)
+                      </h2>
+                      <span className="text-xs font-mono tabular-nums font-semibold text-teal-800">
+                        মোট {formatNumber(sumPageYards(activePage), digitMode)} গজ
+                      </span>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-xs text-slate-500 bg-white">
+                            <th className="py-2.5 pl-4 sm:pl-5 pr-2 text-left font-medium">
+                              পার্টি ও সিরিয়াল
+                            </th>
+                            <th className="py-2.5 px-2 text-left font-medium">
+                              কোয়ালিটি
+                            </th>
+                            <th className="py-2.5 px-2 text-left font-medium">
+                              কালার
+                            </th>
+                            <th className="py-2.5 px-2 text-right font-medium">
+                              বান্ডিল
+                            </th>
+                            <th className="py-2.5 pl-2 pr-4 sm:pr-5 text-right font-semibold text-slate-700">
+                              মোট গজ
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {activePage.parties.flatMap((party) => {
+                            const partySum = sumPartyYards(party);
+                            return party.colors.map((color, cIdx) => (
+                              <tr
+                                key={`${party.id}_${color.id}`}
+                                className="hover:bg-slate-50/70"
+                              >
+                                <td className="py-2.5 pl-4 sm:pl-5 pr-2 text-slate-900">
+                                  {cIdx === 0 ? (
+                                    <div>
+                                      <span className="font-semibold">
+                                        {party.partyName}
+                                      </span>
+                                      {party.itemNote && (
+                                        <span className="text-xs text-teal-800 ml-1">
+                                          ({party.itemNote})
+                                        </span>
+                                      )}
+                                      {party.serialNumber && (
+                                        <span className="text-xs text-slate-500 font-mono ml-1.5">
+                                          · {party.serialNumber}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-xs text-slate-400">
+                                      ঐ ({party.partyName})
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-2 text-xs font-mono text-slate-600">
+                                  {cIdx === 0 ? party.quality || "—" : ""}
+                                </td>
+                                <td className="py-2.5 px-2">
+                                  <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-xs shrink-0"
+                                      style={{
+                                        backgroundColor: getColorSwatchHex(
+                                          color.colorName
+                                        ),
+                                      }}
+                                      aria-hidden="true"
+                                    />
+                                    <span>{color.colorName}</span>
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-600">
+                                  {formatPlainNumber(color.rows.length, digitMode)}
+                                </td>
+                                <td className="py-2.5 pl-2 pr-4 sm:pr-5 text-right font-mono tabular-nums font-semibold text-slate-900">
+                                  {formatNumber(sumColorYards(color), digitMode)}
+                                  {party.colors.length > 1 &&
+                                    cIdx === party.colors.length - 1 && (
+                                      <span className="block text-[11px] font-normal text-teal-800">
+                                        পার্টি মোট: {formatNumber(partySum, digitMode)}
+                                      </span>
+                                    )}
+                                </td>
+                              </tr>
+                            ));
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+
+      <UploadModal
+        isOpen={uploadOpen}
+        isUploading={isScanning}
+        error={scanError}
+        onClose={() => {
+          if (!isScanning) setUploadOpen(false);
+        }}
+        onAnalyzeImage={handleAnalyzeUploadedImage}
+      />
+
+      <ConfirmSheetModal
+        isOpen={confirmSaveOpen}
+        isSaving={isSavingToSheet}
+        page={activePage}
+        digitMode={digitMode}
+        newCorrectionCount={pendingCorrectionCount}
+        onCancel={() => {
+          if (!isSavingToSheet) setConfirmSaveOpen(false);
+        }}
+        onConfirm={handleConfirmSaveToSheet}
+      />
+    </div>
+  );
+}

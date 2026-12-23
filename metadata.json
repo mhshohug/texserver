@@ -1,0 +1,6 @@
+{
+  "name": "খাতা হিসাব — কাপড়ের গজ ও কালার ক্যালকুলেটর",
+  "description": "হাতে লেখা কাপড়ের খাতার ছবি থেকে পার্টি, সিরিয়াল, কোয়ালিটি ও কালার অনুযায়ী গজের সঠিক হিসাব করার অ্যাপ।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
