@@ -15,6 +15,7 @@ import {
   countPageBundles,
   formatNumber,
   formatPlainNumber,
+  sumPageCutPieces,
   sumPageYards,
 } from "../utils/bengaliNumbers";
 
@@ -24,7 +25,6 @@ interface SummaryStripProps {
   searchQuery: string;
   copied: boolean;
   learnedNotice: string | null;
-  onChangeDigitMode: (mode: DigitMode) => void;
   onChangeSearch: (q: string) => void;
   onChangeDate: (nextDate: string) => void;
   onCopySummary: () => void;
@@ -42,7 +42,6 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
   searchQuery,
   copied,
   learnedNotice,
-  onChangeDigitMode,
   onChangeSearch,
   onChangeDate,
   onCopySummary,
@@ -54,6 +53,7 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
   onDeletePageFromSheet,
 }) => {
   const totalYards = sumPageYards(page);
+  const totalCutPieces = sumPageCutPieces(page);
   const totalParties = page.parties.length;
   const totalBundles = countPageBundles(page);
 
@@ -62,11 +62,16 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
       {/* Crisp 2x2 mobile / 4x1 desktop KPI strip using 1px gap-bg grid */}
       <div className="bg-slate-200 border border-slate-200 rounded-2xl sm:rounded-xl overflow-hidden grid grid-cols-2 lg:grid-cols-4 gap-px">
         <div className="bg-white p-3.5 sm:p-5 min-w-0">
-          <p className="text-xs font-medium text-slate-500 truncate">সর্বমোট গজ</p>
+          <p className="text-xs font-medium text-slate-500 truncate">সর্বমোট ফোল্ডিং</p>
           <p className="mt-1 text-xl sm:text-3xl font-bold text-teal-800 font-mono tabular-nums truncate">
             {formatNumber(totalYards, digitMode)}{" "}
             <span className="text-xs sm:text-sm font-sans font-medium text-slate-600">গজ</span>
           </p>
+          {totalCutPieces > 0 && (
+            <p className="mt-0.5 text-[11px] font-medium text-amber-700 font-mono tabular-nums truncate">
+              কাট পিছ: {formatNumber(totalCutPieces, digitMode)} গজ
+            </p>
+          )}
         </div>
 
         <div className="bg-white p-3.5 sm:p-5 min-w-0">
@@ -96,7 +101,7 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
             id="ledger-date-input"
             type="text"
             value={page.date}
-            placeholder="২৩-১২-২৬"
+            placeholder="23-12-26"
             onChange={(e) => onChangeDate(e.target.value)}
             className="mt-1 w-full min-w-0 min-h-[34px] text-lg sm:text-xl font-semibold text-slate-900 font-display bg-transparent border-b border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none py-0.5 transition-colors"
           />
@@ -159,35 +164,6 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
                 aria-label="পার্টি, সিরিয়াল বা কালার খুঁজুন"
                 className="w-full min-h-[44px] sm:min-h-0 pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-xl sm:rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600"
               />
-            </div>
-
-            <div
-              role="group"
-              aria-label="সংখ্যার ধরন"
-              className="grid grid-cols-2 sm:inline-flex items-center p-1 bg-slate-200/70 rounded-xl sm:rounded-lg shrink-0"
-            >
-              <button
-                type="button"
-                onClick={() => onChangeDigitMode("bn")}
-                className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  digitMode === "bn"
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                ১২৩ বাংলা
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeDigitMode("en")}
-                className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  digitMode === "en"
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                123 English
-              </button>
             </div>
           </div>
 

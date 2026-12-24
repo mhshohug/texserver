@@ -3,6 +3,7 @@ import type {
   LearningGlossary,
   LedgerPage,
 } from "../types/ledger";
+import { formatCleanSerial, toEnglishDigits } from "../utils/bengaliNumbers";
 
 export function createId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
@@ -13,10 +14,13 @@ export function normalizeAnalyzedLedger(
   imageUrl: string | null,
   title?: string
 ): LedgerPage {
+  const cleanDate = toEnglishDigits(data.date || "");
   return {
     id: createId("page"),
-    title: title || (data.date ? `খাতা · ${data.date}` : "নতুন খাতার হিসাব"),
-    date: data.date || "",
+    title: toEnglishDigits(
+      title || (cleanDate ? `খাতা · ${cleanDate}` : "নতুন খাতার হিসাব")
+    ),
+    date: cleanDate,
     imageUrl,
     isSample: false,
     createdAt: new Date().toISOString(),
@@ -28,8 +32,8 @@ export function normalizeAnalyzedLedger(
       aiHandwritingHint: p.handwritingHint || "",
       itemNote: p.itemNote || "",
       aiOriginalNote: p.itemNote || "",
-      serialNumber: p.serialNumber || "",
-      quality: p.quality || "",
+      serialNumber: formatCleanSerial(p.serialNumber),
+      quality: toEnglishDigits(p.quality || ""),
       colors: (p.colors || []).map((c) => ({
         id: createId("color"),
         colorName: c.colorName || "অজানা কালার",
@@ -60,7 +64,7 @@ export const DEFAULT_GLOSSARY: LearningGlossary = {
   knownParties: ["সুজিত", "মিনার", "মিম"],
   knownColors: ["মাষ্টার", "মিষ্টি", "কালো", "লাক্স", "বিস্কুট"],
   knownNotes: ["ওড়না"],
-  knownQualities: ["৫০×৫০", "৬০×৮০"],
+  knownQualities: ["50×50", "60×80"],
   handwritingStyleNotes: [
     "দ্রুত হাতে লেখায় মাত্রা ও ফলা ছোট থাকে; ম-এর উপরের অংশ খোলা থাকায় ল বা প-এর মতো দেখাতে পারে",
   ],
@@ -94,8 +98,8 @@ export const DEFAULT_GLOSSARY: LearningGlossary = {
 
 export const SAMPLE_LEDGER_PAGE: LedgerPage = {
   id: "sample_23_12_26",
-  title: "নমুনা খাতা · ২৩-১২-২৬",
-  date: "২৩-১২-২৬",
+  title: "নমুনা খাতা · 23-12-26",
+  date: "23-12-26",
   imageUrl: "/assets/aistudio/IMG_20261223_102248_7a0d91ab.jpg",
   isSample: true,
   createdAt: "2026-12-23T10:22:48.000Z",
@@ -104,8 +108,8 @@ export const SAMPLE_LEDGER_PAGE: LedgerPage = {
       id: "p_sujit",
       partyName: "সুজিত",
       itemNote: "",
-      serialNumber: "L-৬৯০",
-      quality: "৫০×৫০",
+      serialNumber: "690",
+      quality: "50×50",
       colors: [
         {
           id: "c_sujit_master",
@@ -128,8 +132,8 @@ export const SAMPLE_LEDGER_PAGE: LedgerPage = {
       id: "p_minar",
       partyName: "মিনার",
       itemNote: "",
-      serialNumber: "L-৭৪৯",
-      quality: "৬০×৮০",
+      serialNumber: "749",
+      quality: "60×80",
       colors: [
         {
           id: "c_minar_black",
@@ -154,8 +158,8 @@ export const SAMPLE_LEDGER_PAGE: LedgerPage = {
       id: "p_mim",
       partyName: "মিম",
       itemNote: "ওড়না",
-      serialNumber: "L-৭২৯",
-      quality: "৬০×৮০",
+      serialNumber: "729",
+      quality: "60×80",
       colors: [
         {
           id: "c_mim_lux",

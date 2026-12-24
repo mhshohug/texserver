@@ -162,7 +162,7 @@ const LEDGER_SCHEMA = {
   properties: {
     date: {
       type: "string",
-      description: "The date written at the top of the ledger page, e.g. ২৩-১২-২৬.",
+      description: "The date written at the top of the ledger page in English digits (0-9), e.g. 23-12-26.",
     },
     handwritingProfile: {
       type: "string",
@@ -189,11 +189,11 @@ const LEDGER_SCHEMA = {
           },
           serialNumber: {
             type: "string",
-            description: "Serial number written below the party name, e.g. L-৬৯০, L-৭৪৯, L-৭২৯.",
+            description: "Numeric serial number written below the party name in English digits ONLY and WITHOUT any 'L' or 'L-' prefix (e.g. '690', '749', '729'). Empty string if missing.",
           },
           quality: {
             type: "string",
-            description: "Fabric quality from the second column (কোয়ালিটি), e.g. ৫০×৫০ or ৬০×৮০.",
+            description: "Fabric quality from the second column (কোয়ালিটি) in English digits (0-9), e.g. 50×50 or 60×80.",
           },
           colors: {
             type: "array",
@@ -290,7 +290,7 @@ function buildSystemInstruction(glossary?: GlossaryInput): string {
     : "ওড়না, থ্রি-পিস, শাড়ি";
   const qualities = glossary?.knownQualities?.length
     ? glossary.knownQualities.join(", ")
-    : "৫০×৫০, ৬০×৮০, ৪০×৪০";
+    : "50×50, 60×80, 40×40";
 
   const styleLines = (glossary?.handwritingStyleNotes || [])
     .filter((s) => s && s.trim())
@@ -318,13 +318,15 @@ CRITICAL HANDWRITING RECOGNITION & MISTAKE DETECTION RULES:
 2. Examine the actual pen strokes, open loops, matra, vowel marks (কার/ফলা), and letter shapes in the image. When an ambiguous handwritten word matches a known writer stroke pattern above (even with slight variation), recognize the true Bengali word ("${correctionLines ? "e.g. from the learned patterns above" : "e.g. মিম, ওড়না, লাক্স"}").
 3. Two-pass Bengali digit & arithmetic verification:
    - Careful Bengali handwritten digits: ০=0, ১=1, ২=2, ৩=3, ৪=4, ৫=5, ৬=6, ৭=7, ৮=8, ৯=9 (watch out for ৩ vs ৬, ৭ vs ২, ৫ vs ৯, ৪ vs ৮, ১ vs ৭).
+   - STRICT OUTPUT DIGIT RULE: Return ALL numbers (date, serialNumber, quality, meter, cutPiece, yards) strictly in English digits (0-9) ONLY, never Bengali digits.
+   - STRICT SERIAL NUMBER RULE: Never include "L" or "L-" in serialNumber (output only the number, e.g. "690", "749", "729").
    - Cross-check every row: typically গজ (yards) = মিটার (meter) - কাট পিছ (cutPiece) (or গজ = মিটার when কাট পিছ is empty). If your read values do NOT satisfy this relationship, RE-EXAMINE the handwritten digits in that row carefully before finalizing; if still genuinely ambiguous or crossed out, set "uncertain": true!
 
 Ledger column layout from left to right:
 1. পার্টির নাম (Party Name):
    - Main party name is written first (e.g. ${parties}).
    - Sometimes a small fabric/item note is written in the corner right next to or slightly below the party name (most commonly "ওড়না", or "থ্রি-পিস", etc.). Extract that separately into "itemNote" (do NOT merge it into partyName or mistake it for "নতুন").
-   - Below the party name sits the Serial Number (সিরিয়াল নাম্বার, e.g. L-৬৯০, L-৭৪৯, L-৭২৯).
+   - Below the party name sits the Serial Number (সিরিয়াল নাম্বার). Output ONLY the digits without "L-" (e.g. 690, 749, 729), or "" if not written.
 2. কোয়ালিটি (Quality, e.g. ${qualities}).
 3. কালার (Color):
    - Common colors in this business include: ${colors}.
@@ -363,7 +365,7 @@ function buildAnalyzePromptText(glossary?: GlossaryInput): string {
 - কালার: ${colors || "মাষ্টার, মিষ্টি, কালো, লাক্স, বিস্কুট"}
 - বিবরণ/নোট: ${notes || "ওড়না"}
 ${recentRules.length ? `- আগে শেখা হাতের লেখার ভুল-সঠিক ধরন (ছবির কলমের টান মিলিয়ে দেখো): ${recentRules.join(" | ")}\n` : ""}
-প্রতিটি সারি দুবার যাচাই করো: (১) হাতের লেখার অক্ষর ও টান পরিচিত শব্দের সাথে মিলিয়ে সঠিক পার্টি, বিবরণ ও কালার বের করো, (২) মিটার, কাট পিছ ও ডানদিকের গজ সংখ্যার হিসাব (মিটার - কাট পিছ = গজ) মিলিয়ে ভুল অঙ্ক ধরো—সন্দেহ থাকলে uncertain: true দাও। সব তথ্য JSON আকারে দাও।`;
+প্রতিটি সারি দুবার যাচাই করো: (১) হাতের লেখার অক্ষর ও টান পরিচিত শব্দের সাথে মিলিয়ে সঠিক পার্টি, বিবরণ ও কালার বের করো, (২) মিটার, কাট পিছ ও ডানদিকের গজ সংখ্যার হিসাব (মিটার - কাট পিছ = গজ) মিলিয়ে ভুল অঙ্ক ধরো—সন্দেহ থাকলে uncertain: true দাও, (৩) তারিখ, সিরিয়াল, কোয়ালিটি ও সব সংখ্যা অবশ্যই ইংরেজি ডিজিটে (0-9) দেবে এবং সিরিয়াল নাম্বারে কখনোই "L" বা "L-" রাখবে না (শুধু সংখ্যা দেবে, যেমন 690, 749)। সব তথ্য JSON আকারে দাও।`;
 }
 
 function extractImageFromBody(body: Record<string, unknown>): {

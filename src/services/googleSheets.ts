@@ -6,11 +6,19 @@ import type {
   SheetLedgerRecord,
 } from "../types/ledger";
 import {
+  formatCleanSerial,
+  normalizeDateDigits,
   parseFlexNumber,
+  resolveCarriedSerial,
   sumColorCutPieces,
-  sumColorYards,
   toEnglishDigits,
 } from "../utils/bengaliNumbers";
+
+export const SHEET_BUNDLE_COUNT_FORMULA =
+  '=IF(TRIM(TO_TEXT(INDIRECT("G"&ROW())))="",0,IFERROR(COUNTA(SPLIT(REGEXREPLACE(REGEXREPLACE(TRIM(TO_TEXT(INDIRECT("G"&ROW()))),"[^0-9.]+",","),"^,+|,+$",""),",")),0))';
+
+export const SHEET_TOTAL_YARDS_FORMULA =
+  '=IF(TRIM(TO_TEXT(INDIRECT("G"&ROW())))="",0,IFERROR(SUM(ARRAYFORMULA(VALUE(SPLIT(REGEXREPLACE(REGEXREPLACE(TRIM(TO_TEXT(INDIRECT("G"&ROW()))),"[^0-9.]+",","),"^,+|,+$",""),",")))),0))';
 
 export const SPREADSHEET_TITLE = "খাতা হিসাব — কাপড়ের রেজিস্টার";
 export const LEDGER_TAB = "হিসাব";
@@ -264,22 +272,25 @@ export async function appendLedgerPageToSheet(
 ): Promise<number> {
   const savedAt = new Date().toISOString();
   const rows: Array<Array<string | number>> = [];
+  const cleanDate = normalizeDateDigits(page.date);
 
   for (const party of page.parties) {
+    const cleanSerial = formatCleanSerial(party.serialNumber);
+    const cleanQuality = toEnglishDigits(party.quality || "").trim();
+
     for (const color of party.colors) {
       const bundlesStr = color.rows.map((r) => String(r.yards)).join(", ");
-      const totalYards = sumColorYards(color);
       const totalCut = sumColorCutPieces(color);
       rows.push([
-        page.date || "",
+        cleanDate,
         party.partyName || "",
         party.itemNote || "",
-        party.serialNumber || "",
-        party.quality || "",
+        cleanSerial,
+        cleanQuality,
         color.colorName || "",
         bundlesStr,
-        color.rows.length,
-        totalYards,
+        SHEET_BUNDLE_COUNT_FORMULA,
+        SHEET_TOTAL_YARDS_FORMULA,
         totalCut,
         savedAt,
         page.id,
@@ -326,29 +337,34 @@ export async function fetchLedgerRecordsFromSheet(
   const data = (await res.json()) as { values?: string[][] };
   const rawRows = data.values || [];
 
-  return rawRows
+  const parsedRecords = rawRows
     .map((cells, idx): SheetLedgerRecord => {
       const bundlesText = cells[6] || "";
       const bundles = bundlesText
-        .split(/[,+\s]+/)
+        .split(/[,+\s\n]+/)
         .map((part) => parseFlexNumber(part))
         .filter((n): n is number => n !== null);
 
+      // Always recalculate count & total yards from Col G (বান্ডিলসমূহ) when bundles exist
+      // so manual bundle edits in Google Sheets immediately reflect accurately on refresh.
       const bundleCount =
-        parseFlexNumber(cells[7] || "") ?? bundles.length;
+        bundles.length > 0
+          ? bundles.length
+          : parseFlexNumber(cells[7] || "") ?? 0;
       const totalYards =
-        parseFlexNumber(cells[8] || "") ??
-        bundles.reduce((a, b) => a + b, 0);
+        bundles.length > 0
+          ? bundles.reduce((a, b) => a + b, 0)
+          : parseFlexNumber(cells[8] || "") ?? 0;
       const totalCutPieces = parseFlexNumber(cells[9] || "") ?? 0;
 
       return {
         rowIndex: idx + 2,
-        date: cells[0] || "",
-        partyName: cells[1] || "",
-        itemNote: cells[2] || "",
-        serialNumber: cells[3] || "",
-        quality: cells[4] || "",
-        colorName: cells[5] || "",
+        date: normalizeDateDigits(cells[0] || ""),
+        partyName: (cells[1] || "").trim(),
+        itemNote: (cells[2] || "").trim(),
+        serialNumber: formatCleanSerial(cells[3] || ""),
+        quality: toEnglishDigits(cells[4] || "").trim(),
+        colorName: (cells[5] || "").trim(),
         bundles,
         bundleCount,
         totalYards,
@@ -358,6 +374,123 @@ export async function fetchLedgerRecordsFromSheet(
       };
     })
     .filter((r) => r.partyName || r.serialNumber || r.colorName);
+
+  // Carry forward serial numbers from previous dates for any party missing a serial on later dates
+  return parsedRecords.map((rec) => {
+    if (rec.serialNumber) return rec;
+    const carried = resolveCarriedSerial(rec.partyName, rec.date, parsedRecords);
+    if (!carried) return rec;
+    return {
+      ...rec,
+      serialNumber: carried,
+      serialAutoFilled: true,
+    };
+  });
+}
+
+export async function upgradeLedgerSheetRows(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<{ updatedCount: number; carriedSerialCount: number }> {
+  await ensureTabsAndHeaders(accessToken, spreadsheetId);
+
+  const res = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${LEDGER_TAB}!A2:L`
+    )}`,
+    accessToken
+  );
+  if (!res.ok) {
+    throw new Error("Google Sheet-এর পুরনো তথ্য পড়া যায়নি।");
+  }
+  const data = (await res.json()) as { values?: string[][] };
+  const rawRows = data.values || [];
+  if (rawRows.length === 0) {
+    return { updatedCount: 0, carriedSerialCount: 0 };
+  }
+
+  const parsedForCarry = rawRows
+    .map((cells) => ({
+      date: normalizeDateDigits(cells[0] || ""),
+      partyName: (cells[1] || "").trim(),
+      serialNumber: formatCleanSerial(cells[3] || ""),
+    }))
+    .filter((r) => r.partyName && r.serialNumber);
+
+  let updatedCount = 0;
+  let carriedSerialCount = 0;
+
+  const updatedMatrix: Array<Array<string | number>> = rawRows.map((cells) => {
+    const cleanDate = normalizeDateDigits(cells[0] || "");
+    const partyName = (cells[1] || "").trim();
+    const itemNote = (cells[2] || "").trim();
+    let cleanSerial = formatCleanSerial(cells[3] || "");
+    const cleanQuality = toEnglishDigits(cells[4] || "").trim();
+    const colorName = (cells[5] || "").trim();
+
+    if (!partyName && !cleanSerial && !colorName) {
+      return cells.slice(0, 12);
+    }
+
+    if (!cleanSerial && partyName) {
+      const carried = resolveCarriedSerial(partyName, cleanDate, parsedForCarry);
+      if (carried) {
+        cleanSerial = carried;
+        carriedSerialCount += 1;
+      }
+    }
+
+    const bundlesText = cells[6] || "";
+    const parsedBundles = bundlesText
+      .split(/[,+\s\n]+/)
+      .map((part) => parseFlexNumber(part))
+      .filter((n): n is number => n !== null);
+
+    const normalizedBundlesText =
+      parsedBundles.length > 0
+        ? parsedBundles.map((n) => String(n)).join(", ")
+        : toEnglishDigits(bundlesText).trim();
+
+    const cutPieceVal = parseFlexNumber(cells[9] || "") ?? 0;
+    const savedAt = cells[10] || "";
+    const pageId = cells[11] || "";
+
+    updatedCount += 1;
+
+    return [
+      cleanDate,
+      partyName,
+      itemNote,
+      cleanSerial,
+      cleanQuality,
+      colorName,
+      normalizedBundlesText,
+      SHEET_BUNDLE_COUNT_FORMULA,
+      SHEET_TOTAL_YARDS_FORMULA,
+      cutPieceVal,
+      savedAt,
+      pageId,
+    ];
+  });
+
+  const endRow = rawRows.length + 1;
+  const writeRes = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${LEDGER_TAB}!A2:L${endRow}`
+    )}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: "PUT",
+      body: JSON.stringify({ values: updatedMatrix }),
+    }
+  );
+
+  if (!writeRes.ok) {
+    const errText = await writeRes.text();
+    throw new Error(`Google Sheet আপডেট করা যায়নি: ${errText}`);
+  }
+
+  return { updatedCount, carriedSerialCount };
 }
 
 export async function syncCorrectionsToSheet(

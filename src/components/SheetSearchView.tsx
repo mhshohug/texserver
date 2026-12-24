@@ -5,17 +5,21 @@ import {
   ExternalLink,
   FileSpreadsheet,
   Trash2,
+  Wand2,
+  Calendar,
 } from "lucide-react";
 import type { DigitMode, SheetLedgerRecord } from "../types/ledger";
 import {
   formatNumber,
   formatPlainNumber,
   getColorSwatchHex,
+  normalizeDateDigits,
   normalizeSearchValue,
   normalizeSerialCode,
+  parseLedgerDateValue,
 } from "../utils/bengaliNumbers";
 
-type SearchFieldMode = "all" | "party" | "serial";
+type SearchFieldMode = "all" | "party" | "serial" | "date";
 
 interface SheetSearchViewProps {
   records: SheetLedgerRecord[];
@@ -24,6 +28,7 @@ interface SheetSearchViewProps {
   error: string | null;
   digitMode: DigitMode;
   onRefresh: () => void;
+  onRequestUpgradeSheet: () => void;
   onRequestDeleteRecords: (
     recordsToDelete: SheetLedgerRecord[],
     summaryLabel: string
@@ -37,19 +42,42 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
   error,
   digitMode,
   onRefresh,
+  onRequestUpgradeSheet,
   onRequestDeleteRecords,
 }) => {
   const [query, setQuery] = useState("");
   const [searchMode, setSearchMode] = useState<SearchFieldMode>("all");
+  const [selectedDate, setSelectedDate] = useState<string>("all");
+
+  const availableDates = useMemo(() => {
+    const unique = Array.from(
+      new Set(
+        records
+          .map((r) => normalizeDateDigits(r.date))
+          .filter((d) => d.length > 0)
+      )
+    );
+    return unique.sort((a, b) => {
+      const valA = parseLedgerDateValue(a) ?? 0;
+      const valB = parseLedgerDateValue(b) ?? 0;
+      return valB - valA;
+    });
+  }, [records]);
 
   const filteredRecords = useMemo(() => {
     const raw = query.trim();
-    if (!raw) return records;
-
     const qNorm = normalizeSearchValue(raw);
+    const qDate = normalizeDateDigits(raw).toLowerCase();
     const qSerial = normalizeSerialCode(raw);
 
     return records.filter((rec) => {
+      const recDateNorm = normalizeDateDigits(rec.date).toLowerCase();
+      if (selectedDate !== "all" && recDateNorm !== selectedDate.toLowerCase()) {
+        return false;
+      }
+
+      if (!raw) return true;
+
       const partyMatch =
         normalizeSearchValue(rec.partyName).includes(qNorm) ||
         normalizeSearchValue(rec.itemNote).includes(qNorm);
@@ -58,12 +86,14 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
         qSerial.length > 0 &&
         (serialNorm === qSerial || serialNorm.includes(qSerial));
       const colorMatch = normalizeSearchValue(rec.colorName).includes(qNorm);
+      const dateMatch = qDate.length > 0 && recDateNorm.includes(qDate);
 
       if (searchMode === "party") return partyMatch;
       if (searchMode === "serial") return serialMatch;
-      return partyMatch || serialMatch || colorMatch;
+      if (searchMode === "date") return dateMatch;
+      return partyMatch || serialMatch || colorMatch || dateMatch;
     });
-  }, [records, query, searchMode]);
+  }, [records, query, searchMode, selectedDate]);
 
   const groupedEntries = useMemo(() => {
     const map = new Map<
@@ -74,10 +104,12 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
         partyName: string;
         itemNote: string;
         serialNumber: string;
+        serialAutoFilled: boolean;
         quality: string;
         items: SheetLedgerRecord[];
         totalYards: number;
         totalBundles: number;
+        totalCutPieces: number;
       }
     >();
 
@@ -88,6 +120,8 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
         existing.items.push(rec);
         existing.totalYards += rec.totalYards;
         existing.totalBundles += rec.bundleCount;
+        existing.totalCutPieces += rec.totalCutPieces;
+        if (rec.serialAutoFilled) existing.serialAutoFilled = true;
       } else {
         map.set(key, {
           key,
@@ -95,10 +129,12 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
           partyName: rec.partyName,
           itemNote: rec.itemNote,
           serialNumber: rec.serialNumber,
+          serialAutoFilled: Boolean(rec.serialAutoFilled),
           quality: rec.quality,
           items: [rec],
           totalYards: rec.totalYards,
           totalBundles: rec.bundleCount,
+          totalCutPieces: rec.totalCutPieces,
         });
       }
     }
@@ -108,6 +144,10 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
 
   const grandTotalYards = useMemo(
     () => filteredRecords.reduce((acc, r) => acc + r.totalYards, 0),
+    [filteredRecords]
+  );
+  const grandTotalCutPieces = useMemo(
+    () => filteredRecords.reduce((acc, r) => acc + r.totalCutPieces, 0),
     [filteredRecords]
   );
   const grandTotalBundles = useMemo(
@@ -120,14 +160,24 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 font-display">
-            Google Sheets থেকে পার্টি ও সিরিয়াল সার্চ
+            Google Sheets হিসাব ও তারিখ সার্চ
           </h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            পার্টির নাম বা সিরিয়াল নাম্বার লিখুন এবং প্রয়োজনে এখান থেকেই সরাসরি শিট থেকে ডিলিট করুন।
+            পার্টির নাম, সিরিয়াল বা তারিখ দিয়ে খুঁজুন — শিট এডিট করলে রিফ্রেশেই সঠিক অটো-যোগ দেখাবে।
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onRequestUpgradeSheet}
+            disabled={isLoading}
+            className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+          >
+            <Wand2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>শিট আপডেট (L ছাড়া ও অটো-যোগ)</span>
+          </button>
+
           <button
             type="button"
             onClick={onRefresh}
@@ -155,9 +205,9 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
         </div>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-2xl sm:rounded-xl p-4 space-y-3 sm:space-y-0 sm:flex sm:flex-wrap sm:items-center sm:justify-between sm:gap-4">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-1 min-w-[260px]">
-          <div className="relative flex-1 max-w-md">
+      <div className="bg-white border border-slate-200 rounded-2xl sm:rounded-xl p-4 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+          <div className="relative flex-1 min-w-0">
             <Search
               className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
@@ -166,50 +216,81 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="পার্টির নাম (সুজিত, মিম) বা সিরিয়াল (749, L-৭২৯)..."
+              placeholder="পার্টি (সুজিত, মিম), সিরিয়াল (690, 729) বা তারিখ (23-12-26)..."
               className="w-full min-h-[44px] pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600"
             />
           </div>
 
-          <div
-            role="group"
-            aria-label="সার্চের ধরন"
-            className="grid grid-cols-3 sm:inline-flex items-center p-1 bg-slate-100 rounded-xl sm:rounded-lg"
-          >
-            {(
-              [
-                { id: "all", label: "সব" },
-                { id: "party", label: "পার্টির নাম" },
-                { id: "serial", label: "সিরিয়াল" },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setSearchMode(opt.id)}
-                className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg sm:rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  searchMode === opt.id
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 shrink-0">
+            <div className="relative">
+              <Calendar
+                className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <select
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                aria-label="তারিখ অনুযায়ী ফিল্টার"
+                className="w-full sm:w-44 min-h-[42px] sm:min-h-[38px] pl-9 pr-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600"
               >
-                {opt.label}
-              </button>
-            ))}
+                <option value="all">সব তারিখ ({availableDates.length})</option>
+                {availableDates.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div
+              role="group"
+              aria-label="সার্চের ধরন"
+              className="grid grid-cols-4 sm:inline-flex items-center p-1 bg-slate-100 rounded-xl sm:rounded-lg"
+            >
+              {(
+                [
+                  { id: "all", label: "সব" },
+                  { id: "party", label: "পার্টি" },
+                  { id: "serial", label: "সিরিয়াল" },
+                  { id: "date", label: "তারিখ" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSearchMode(opt.id)}
+                  className={`min-h-[38px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg sm:rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    searchMode === opt.id
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        <div className="flex items-center justify-between sm:justify-end gap-6 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 shrink-0">
+        <div className="grid grid-cols-3 gap-3 pt-3 border-t border-slate-100">
           <div>
-            <p className="text-xs text-slate-500">পাওয়া গেছে</p>
+            <p className="text-[11px] sm:text-xs text-slate-500">পাওয়া গেছে</p>
             <p className="text-sm sm:text-base font-bold text-slate-900 font-mono tabular-nums">
               {formatPlainNumber(groupedEntries.length, digitMode)} এন্ট্রি ·{" "}
               {formatPlainNumber(grandTotalBundles, digitMode)} বান্ডিল
             </p>
           </div>
+
+          <div className="text-center sm:text-left">
+            <p className="text-[11px] sm:text-xs text-slate-500">মোট কাট পিছ</p>
+            <p className="text-base sm:text-lg font-bold text-amber-700 font-mono tabular-nums">
+              {formatNumber(grandTotalCutPieces, digitMode)} গজ
+            </p>
+          </div>
+
           <div className="text-right">
-            <p className="text-xs text-slate-500">মোট গজ</p>
-            <p className="text-lg font-bold text-teal-800 font-mono tabular-nums">
+            <p className="text-[11px] sm:text-xs text-slate-500">মোট ফোল্ডিং</p>
+            <p className="text-base sm:text-lg font-bold text-teal-800 font-mono tabular-nums">
               {formatNumber(grandTotalYards, digitMode)} গজ
             </p>
           </div>
@@ -237,13 +318,13 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
             <FileSpreadsheet className="w-5 h-5" />
           </div>
           <p className="text-sm font-semibold text-slate-800">
-            {query
-              ? `“${query}” নামে Google Sheet-এ কোনো হিসাব পাওয়া যায়নি`
+            {query || selectedDate !== "all"
+              ? `“${query || selectedDate}” নামে Google Sheet-এ কোনো হিসাব পাওয়া যায়নি`
               : "আপনার Google Sheet-এ এখনো কোনো খাতার হিসাব সেভ করা হয়নি"}
           </p>
           <p className="text-xs text-slate-500">
-            {query
-              ? "বানান পরিবর্তন করে অথবা বাংলা/ইংরেজি সংখ্যায় সিরিয়াল নাম্বার লিখে আবার দেখুন।"
+            {query || selectedDate !== "all"
+              ? "অন্য তারিখ নির্বাচন করুন অথবা পার্টি ও সিরিয়াল নাম্বার লিখে দেখুন।"
               : "হিসাব বোর্ড থেকে খাতার তথ্য যাচাই করে “Google Sheet-এ সেভ করুন” বাটনে ক্লিক করুন।"}
           </p>
         </div>
@@ -267,10 +348,19 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                     )}
                   </div>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    তারিখ: {group.date || "—"} · সিরিয়াল:{" "}
+                    তারিখ:{" "}
+                    <span className="font-mono font-medium text-slate-700">
+                      {group.date || "—"}
+                    </span>{" "}
+                    · সিরিয়াল:{" "}
                     <span className="font-mono font-medium text-slate-700">
                       {group.serialNumber || "—"}
-                    </span>{" "}
+                    </span>
+                    {group.serialAutoFilled && group.serialNumber && (
+                      <span className="ml-1 text-[10px] font-medium text-teal-700">
+                        (আগের তারিখ থেকে)
+                      </span>
+                    )}{" "}
                     · কোয়ালিটি:{" "}
                     <span className="font-mono font-medium text-slate-700">
                       {group.quality || "—"}
@@ -280,8 +370,11 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
 
                 <div className="flex items-center gap-3 shrink-0">
                   <div className="text-right">
-                    <span className="text-xs text-slate-500 block">
+                    <span className="text-xs text-slate-500 block font-mono">
                       {formatPlainNumber(group.totalBundles, digitMode)} বান্ডিল
+                      {group.totalCutPieces > 0
+                        ? ` · কাট ${formatPlainNumber(group.totalCutPieces, digitMode)}`
+                        : ""}
                     </span>
                     <span className="text-lg font-bold text-teal-800 font-mono tabular-nums">
                       {formatNumber(group.totalYards, digitMode)} গজ

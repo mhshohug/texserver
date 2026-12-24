@@ -6,11 +6,88 @@ export function toBengaliDigits(input: string | number): string {
   return String(input).replace(/\d/g, (d) => BN_DIGITS[Number(d)] ?? d);
 }
 
-export function toEnglishDigits(input: string): string {
-  return input.replace(/[০-৯]/g, (d) => {
+export function toEnglishDigits(input: string | number): string {
+  return String(input).replace(/[০-৯]/g, (d) => {
     const idx = BN_DIGITS.indexOf(d);
     return idx >= 0 ? String(idx) : d;
   });
+}
+
+export function formatCleanSerial(input: string | undefined): string {
+  const eng = toEnglishDigits(input || "").trim();
+  if (!eng) return "";
+  // Remove any "L-", "L", "এল-", "এল" prefix and leading separators
+  const stripped = eng.replace(/^(?:এল|l)[\s\-–_:：.]*/i, "").trim();
+  return stripped === "-" || stripped === "—" ? "" : stripped;
+}
+
+export function normalizeDateDigits(input: string | undefined): string {
+  return toEnglishDigits(input || "")
+    .trim()
+    .replace(/[/.]/g, "-");
+}
+
+export function parseLedgerDateValue(dateStr: string | undefined): number | null {
+  const clean = normalizeDateDigits(dateStr);
+  if (!clean) return null;
+  const match = clean.match(/^(\d{1,2})-(\d{1,2})-(\d{2,4})$/);
+  if (!match) return null;
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  let year = Number(match[3]);
+  if (year < 100) year += 2000;
+  if (day < 1 || day > 31 || month < 1 || month > 12) return null;
+  return year * 10000 + month * 100 + day;
+}
+
+export function resolveCarriedSerial(
+  partyName: string,
+  targetDate: string,
+  records: Array<{ partyName: string; date: string; serialNumber: string }>
+): string {
+  const targetParty = normalizeSearchValue(partyName);
+  if (!targetParty) return "";
+
+  const candidates = records
+    .map((r) => ({
+      party: normalizeSearchValue(r.partyName),
+      serial: formatCleanSerial(r.serialNumber),
+      dateVal: parseLedgerDateValue(r.date),
+    }))
+    .filter((r) => r.party === targetParty && r.serial.length > 0);
+
+  if (candidates.length === 0) return "";
+
+  const targetVal = parseLedgerDateValue(targetDate);
+  if (targetVal !== null) {
+    // Prefer the most recent previous date (date <= targetDate)
+    const earlierOrSame = candidates
+      .filter((c) => c.dateVal !== null && c.dateVal <= targetVal)
+      .sort((a, b) => (b.dateVal ?? 0) - (a.dateVal ?? 0));
+    if (earlierOrSame.length > 0) {
+      return earlierOrSame[0].serial;
+    }
+
+    // Otherwise fall back to the nearest adjacent date for that party
+    const withDates = candidates
+      .filter((c) => c.dateVal !== null)
+      .sort(
+        (a, b) =>
+          Math.abs((a.dateVal ?? 0) - targetVal) -
+          Math.abs((b.dateVal ?? 0) - targetVal)
+      );
+    if (withDates.length > 0) {
+      return withDates[0].serial;
+    }
+  }
+
+  // Fallback to most recent dated or last recorded serial
+  const dated = candidates
+    .filter((c) => c.dateVal !== null)
+    .sort((a, b) => (b.dateVal ?? 0) - (a.dateVal ?? 0));
+  if (dated.length > 0) return dated[0].serial;
+
+  return candidates[candidates.length - 1].serial;
 }
 
 export function normalizeSearchValue(input: string): string {
@@ -18,7 +95,7 @@ export function normalizeSearchValue(input: string): string {
 }
 
 export function normalizeSerialCode(input: string): string {
-  return toEnglishDigits(input)
+  return formatCleanSerial(input)
     .toLowerCase()
     .replace(/[\s\-_]/g, "");
 }
@@ -30,16 +107,15 @@ export function parseFlexNumber(input: string): number | null {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-export function formatNumber(value: number, mode: DigitMode): string {
-  const formatted = Number.isInteger(value)
+// Always format numbers in English (0-9) as requested
+export function formatNumber(value: number, _mode?: DigitMode): string {
+  return Number.isInteger(value)
     ? value.toLocaleString("en-IN")
     : value.toLocaleString("en-IN", { maximumFractionDigits: 2 });
-  return mode === "bn" ? toBengaliDigits(formatted) : formatted;
 }
 
-export function formatPlainNumber(value: number, mode: DigitMode): string {
-  const str = String(value);
-  return mode === "bn" ? toBengaliDigits(str) : str;
+export function formatPlainNumber(value: number, _mode?: DigitMode): string {
+  return String(value);
 }
 
 export function sumColorYards(color: LedgerColorGroup): number {
@@ -60,6 +136,14 @@ export function countPartyBundles(party: LedgerParty): number {
 
 export function sumPageYards(page: LedgerPage): number {
   return page.parties.reduce((acc, party) => acc + sumPartyYards(party), 0);
+}
+
+export function sumPageCutPieces(page: LedgerPage): number {
+  return page.parties.reduce(
+    (acc, party) =>
+      acc + party.colors.reduce((cAcc, color) => cAcc + sumColorCutPieces(color), 0),
+    0
+  );
 }
 
 export function countPageBundles(page: LedgerPage): number {
@@ -103,7 +187,8 @@ export function getColorSwatchHex(colorName: string): string {
 
 export function buildSummaryText(page: LedgerPage, mode: DigitMode): string {
   const lines: string[] = [];
-  lines.push(`খাতার হিসাব (${page.date || "তারিখবিহীন"})`);
+  const cleanDate = toEnglishDigits(page.date || "");
+  lines.push(`খাতার হিসাব (${cleanDate || "তারিখবিহীন"})`);
   lines.push("────────────────────");
 
   page.parties.forEach((party, idx) => {
@@ -111,8 +196,10 @@ export function buildSummaryText(page: LedgerPage, mode: DigitMode): string {
     const partyLabel = party.itemNote
       ? `${party.partyName} (${party.itemNote})`
       : party.partyName;
+    const serial = formatCleanSerial(party.serialNumber);
+    const quality = toEnglishDigits(party.quality || "");
     lines.push(
-      `${formatPlainNumber(idx + 1, mode)}. পার্টি: ${partyLabel} | সিরিয়াল: ${party.serialNumber || "-"} | কোয়ালিটি: ${party.quality || "-"}`
+      `${formatPlainNumber(idx + 1, mode)}. পার্টি: ${partyLabel} | সিরিয়াল: ${serial || "-"} | কোয়ালিটি: ${quality || "-"}`
     );
     party.colors.forEach((color) => {
       const colorTotal = sumColorYards(color);
@@ -127,8 +214,12 @@ export function buildSummaryText(page: LedgerPage, mode: DigitMode): string {
 
   lines.push("────────────────────");
   lines.push(
-    `সর্বমোট: ${formatNumber(sumPageYards(page), mode)} গজ (${formatPlainNumber(countPageBundles(page), mode)} বান্ডিল)`
+    `সর্বমোট ফোল্ডিং: ${formatNumber(sumPageYards(page), mode)} গজ (${formatPlainNumber(countPageBundles(page), mode)} বান্ডিল)`
   );
+  const totalCut = sumPageCutPieces(page);
+  if (totalCut > 0) {
+    lines.push(`মোট কাট পিছ: ${formatNumber(totalCut, mode)} গজ`);
+  }
   return lines.join("\n");
 }
 
@@ -141,11 +232,11 @@ export function buildCsvContent(page: LedgerPage): string {
     for (const color of party.colors) {
       for (const row of color.rows) {
         rows.push([
-          page.date,
+          toEnglishDigits(page.date || ""),
           party.partyName,
           party.itemNote || "",
-          party.serialNumber,
-          party.quality,
+          formatCleanSerial(party.serialNumber),
+          toEnglishDigits(party.quality || ""),
           color.colorName,
           row.meter !== null ? String(row.meter) : "",
           row.cutPiece !== null ? String(row.cutPiece) : "",

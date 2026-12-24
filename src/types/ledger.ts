@@ -24,6 +24,7 @@ export interface LedgerParty {
   itemNote?: string;
   aiOriginalNote?: string;
   serialNumber: string;
+  serialAutoFilled?: boolean;
   quality: string;
   colors: LedgerColorGroup[];
 }
@@ -88,6 +89,7 @@ export interface SheetLedgerRecord {
   partyName: string;
   itemNote: string;
   serialNumber: string;
+  serialAutoFilled?: boolean;
   quality: string;
   colorName: string;
   bundles: number[];

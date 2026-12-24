@@ -124,10 +124,15 @@ export const PartyCard: React.FC<PartyCardProps> = ({
               type="text"
               value={party.serialNumber}
               aria-label="সিরিয়াল নাম্বার"
-              placeholder="L-৬৯০"
+              placeholder="690"
               onChange={(e) => onUpdatePartyField(party.id, "serialNumber", e.target.value)}
               className="w-full sm:w-20 min-w-0 min-h-[28px] sm:min-h-0 font-mono font-semibold text-slate-800 bg-transparent sm:border-b sm:border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none"
             />
+            {party.serialAutoFilled && party.serialNumber && (
+              <span className="text-[10px] font-medium text-teal-700 shrink-0 whitespace-nowrap">
+                (আগের থেকে)
+              </span>
+            )}
           </label>
 
           <label className="flex items-center gap-1.5 bg-slate-50 sm:bg-transparent border border-slate-200/80 sm:border-0 rounded-lg px-2.5 sm:px-0 py-1 sm:py-0 min-w-0">
@@ -136,7 +141,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
               type="text"
               value={party.quality}
               aria-label="কাপড়ের কোয়ালিটি"
-              placeholder="৫০×৫০"
+              placeholder="50×50"
               onChange={(e) => onUpdatePartyField(party.id, "quality", e.target.value)}
               onBlur={() => onLearnPartyField(party.id, "quality")}
               className="w-full sm:w-20 min-w-0 min-h-[28px] sm:min-h-0 font-mono font-semibold text-slate-800 bg-transparent sm:border-b sm:border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none"

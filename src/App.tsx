@@ -40,12 +40,16 @@ import type {
 import {
   buildCsvContent,
   buildSummaryText,
+  formatCleanSerial,
   formatNumber,
   formatPlainNumber,
   getColorSwatchHex,
+  normalizeDateDigits,
+  resolveCarriedSerial,
   sumColorYards,
   sumPageYards,
   sumPartyYards,
+  toEnglishDigits,
 } from "./utils/bengaliNumbers";
 import {
   clearCachedToken,
@@ -66,15 +70,28 @@ import {
   fetchLedgerRecordsFromSheet,
   findOrCreateLedgerSpreadsheet,
   syncCorrectionsToSheet,
+  upgradeLedgerSheetRows,
 } from "./services/googleSheets";
 
 const STORAGE_KEY = "khata_hisab_pages_v2";
 const ACTIVE_ID_KEY = "khata_hisab_active_id_v1";
-const DIGIT_MODE_KEY = "khata_hisab_digit_mode_v1";
 const GLOSSARY_KEY = "khata_hisab_glossary_v1";
 
 function getUserSheetStorageKey(uid: string): string {
   return `khata_hisab_sheet_id_${uid}`;
+}
+
+function cleanStoredPage(page: LedgerPage): LedgerPage {
+  return {
+    ...page,
+    title: toEnglishDigits(page.title || ""),
+    date: normalizeDateDigits(page.date || ""),
+    parties: (page.parties || []).map((party) => ({
+      ...party,
+      serialNumber: formatCleanSerial(party.serialNumber),
+      quality: toEnglishDigits(party.quality || ""),
+    })),
+  };
 }
 
 function loadInitialPages(): LedgerPage[] {
@@ -83,7 +100,7 @@ function loadInitialPages(): LedgerPage[] {
     if (raw) {
       const parsed = JSON.parse(raw) as LedgerPage[];
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+        return parsed.map(cleanStoredPage);
       }
     }
   } catch {
@@ -237,6 +254,58 @@ function countNewCorrections(
   return Math.max(0, updated.corrections.length - glossary.corrections.length);
 }
 
+function applyCarryForwardSerialsToPage(
+  page: LedgerPage,
+  sheetRecords: SheetLedgerRecord[],
+  allPages: LedgerPage[]
+): LedgerPage {
+  const serialHistory: Array<{ partyName: string; date: string; serialNumber: string }> = [
+    ...sheetRecords
+      .filter((r) => r.serialNumber && !r.serialAutoFilled)
+      .map((r) => ({
+        partyName: r.partyName,
+        date: r.date,
+        serialNumber: r.serialNumber,
+      })),
+    ...allPages.flatMap((p) =>
+      p.id === page.id
+        ? []
+        : p.parties
+            .filter((pt) => pt.serialNumber && !pt.serialAutoFilled)
+            .map((pt) => ({
+              partyName: pt.partyName,
+              date: p.date,
+              serialNumber: pt.serialNumber,
+            }))
+    ),
+  ];
+
+  let changed = false;
+  const nextParties = page.parties.map((party) => {
+    const cleanExisting = formatCleanSerial(party.serialNumber);
+    if (cleanExisting && !party.serialAutoFilled) {
+      if (cleanExisting !== party.serialNumber) {
+        changed = true;
+        return { ...party, serialNumber: cleanExisting };
+      }
+      return party;
+    }
+
+    const carried = resolveCarriedSerial(party.partyName, page.date, serialHistory);
+    if (carried && carried !== party.serialNumber) {
+      changed = true;
+      return {
+        ...party,
+        serialNumber: carried,
+        serialAutoFilled: true,
+      };
+    }
+    return party;
+  });
+
+  return changed ? { ...page, parties: nextParties } : page;
+}
+
 type PendingAction =
   | {
       type: "delete_records";
@@ -251,6 +320,9 @@ type PendingAction =
   | {
       type: "sync_glossary";
       glossaryToSave: LearningGlossary;
+    }
+  | {
+      type: "upgrade_sheet";
     };
 
 export default function App() {
@@ -291,15 +363,7 @@ export default function App() {
   const [learnedNotice, setLearnedNotice] = useState<string | null>(null);
   const learnedTimerRef = useRef<number | null>(null);
 
-  const [digitMode, setDigitMode] = useState<DigitMode>(() => {
-    try {
-      const saved = localStorage.getItem(DIGIT_MODE_KEY);
-      if (saved === "en" || saved === "bn") return saved;
-    } catch {
-      // Ignore
-    }
-    return "bn";
-  });
+  const digitMode: DigitMode = "en";
 
   const [activeView, setActiveView] = useState<AppView>("workspace");
   const [mobilePane, setMobilePane] = useState<"ledger" | "photo">("ledger");
@@ -376,6 +440,9 @@ export default function App() {
         ]);
 
         setSheetRecords(records);
+        setPages((prev) =>
+          prev.map((p) => applyCarryForwardSerialsToPage(p, records, prev))
+        );
 
         if (remoteGlossary) {
           setGlossary((prev) => {
@@ -557,14 +624,6 @@ export default function App() {
       // Ignore
     }
   }, [activePage.id]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(DIGIT_MODE_KEY, digitMode);
-    } catch {
-      // Ignore
-    }
-  }, [digitMode]);
 
   useEffect(() => {
     try {
@@ -893,7 +952,7 @@ export default function App() {
   };
 
   const handleChangeDate = (nextDate: string) => {
-    updateActivePage((p) => ({ ...p, date: nextDate }));
+    updateActivePage((p) => ({ ...p, date: toEnglishDigits(nextDate) }));
   };
 
   const handleAddParty = () => {
@@ -924,9 +983,23 @@ export default function App() {
   ) => {
     updateActivePage((p) => ({
       ...p,
-      parties: p.parties.map((party) =>
-        party.id === partyId ? { ...party, [field]: value } : party
-      ),
+      parties: p.parties.map((party) => {
+        if (party.id !== partyId) return party;
+        if (field === "serialNumber") {
+          return {
+            ...party,
+            serialNumber: formatCleanSerial(value),
+            serialAutoFilled: false,
+          };
+        }
+        if (field === "quality") {
+          return {
+            ...party,
+            quality: toEnglishDigits(value),
+          };
+        }
+        return { ...party, [field]: value };
+      }),
     }));
   };
 
@@ -1121,12 +1194,17 @@ export default function App() {
         throw new Error(result.error || "ছবি পড়তে সমস্যা হয়েছে।");
       }
       const cleanName = fileName.replace(/\.[^.]+$/, "");
+      const cleanAnalyzedDate = normalizeDateDigits(result.date || "");
       const rawPage = normalizeAnalyzedLedger(
         result as AnalyzedLedgerResponse,
         dataUrl,
-        result.date ? `খাতা · ${result.date}` : cleanName || "নতুন খাতা"
+        cleanAnalyzedDate ? `খাতা · ${cleanAnalyzedDate}` : cleanName || "নতুন খাতা"
       );
-      const newPage = applyLearnedCorrections(rawPage, glossary);
+      const newPage = applyCarryForwardSerialsToPage(
+        applyLearnedCorrections(rawPage, glossary),
+        sheetRecords,
+        pages
+      );
       if (rawPage.handwritingProfile?.trim()) {
         const profile = rawPage.handwritingProfile.trim();
         setGlossary((prev) => ({
@@ -1174,7 +1252,11 @@ export default function App() {
         activePage.imageUrl,
         activePage.title
       );
-      const normalized = applyLearnedCorrections(rawNormalized, glossary);
+      const normalized = applyCarryForwardSerialsToPage(
+        applyLearnedCorrections(rawNormalized, glossary),
+        sheetRecords,
+        pages
+      );
       if (rawNormalized.handwritingProfile?.trim()) {
         const profile = rawNormalized.handwritingProfile.trim();
         setGlossary((prev) => ({
@@ -1326,6 +1408,10 @@ export default function App() {
     });
   };
 
+  const handleRequestUpgradeSheet = () => {
+    setPendingAction({ type: "upgrade_sheet" });
+  };
+
   const handleExecutePendingAction = async () => {
     if (!pendingAction) return;
     setIsProcessingAction(true);
@@ -1350,6 +1436,21 @@ export default function App() {
               pendingAction.glossaryToSave.knownColors.length,
             digitMode
           )}টি পরিচিত শব্দ) Google Sheet-এ সেভ হয়েছে।`
+        );
+      } else if (pendingAction.type === "upgrade_sheet") {
+        const { updatedCount, carriedSerialCount } = await upgradeLedgerSheetRows(
+          accessToken,
+          sheetId
+        );
+        const refreshed = await fetchLedgerRecordsFromSheet(accessToken, sheetId);
+        setSheetRecords(refreshed);
+        setPages((prev) =>
+          prev.map((p) =>
+            applyCarryForwardSerialsToPage(cleanStoredPage(p), refreshed, prev)
+          )
+        );
+        setSaveSuccessMsg(
+          `Google Sheet-এর ${formatPlainNumber(updatedCount, digitMode)}টি সারি আপডেট হয়েছে (ইংরেজি সংখ্যা, L-মুক্ত সিরিয়াল, অটো-যোগ ফর্মুলা ও ${formatPlainNumber(carriedSerialCount, digitMode)}টি সিরিয়াল আগের তারিখ থেকে পূরণ)।`
         );
       } else if (pendingAction.type === "delete_records") {
         const deleted = await deleteSheetRowsByIndices(
@@ -1549,7 +1650,7 @@ export default function App() {
           id: createId("party"),
           partyName: "পার্টির নাম",
           itemNote: "",
-          serialNumber: "L-",
+          serialNumber: "",
           quality: "",
           colors: [
             {
@@ -1622,6 +1723,21 @@ export default function App() {
 
   const actionModalProps = (() => {
     if (!pendingAction) return null;
+    if (pendingAction.type === "upgrade_sheet") {
+      return {
+        variant: "primary" as const,
+        title: "১-ক্লিকে পুরো Google Sheet আপডেট করুন",
+        description:
+          "Google Sheet-এর পুরনো সব সারির সিরিয়াল থেকে “L-” বাদ যাবে, সব সংখ্যা ইংরেজিতে (0-9) রূপান্তর হবে, ফাঁকা সিরিয়াল আগের তারিখ থেকে পূরণ হবে এবং বান্ডিল এডিট করলে মোট গজ ও বান্ডিল সংখ্যা অটোমেটিক যোগ হওয়ার লাইভ ফর্মুলা বসে যাবে।",
+        details: [
+          {
+            label: "মোট সারি",
+            value: `${formatPlainNumber(sheetRecords.length, digitMode)} টি`,
+          },
+        ],
+        confirmLabel: "এখনই শিট আপডেট করুন",
+      };
+    }
     if (pendingAction.type === "sync_glossary") {
       return {
         variant: "primary" as const,
@@ -1814,6 +1930,7 @@ export default function App() {
             error={sheetError}
             digitMode={digitMode}
             onRefresh={handleRefreshSheet}
+            onRequestUpgradeSheet={handleRequestUpgradeSheet}
             onRequestDeleteRecords={handleRequestDeleteRecords}
           />
         ) : activeView === "glossary" ? (
@@ -1874,7 +1991,6 @@ export default function App() {
               searchQuery={searchQuery}
               copied={copied}
               learnedNotice={learnedNotice}
-              onChangeDigitMode={setDigitMode}
               onChangeSearch={setSearchQuery}
               onChangeDate={handleChangeDate}
               onCopySummary={handleCopySummary}
