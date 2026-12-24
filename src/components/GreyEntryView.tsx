@@ -759,11 +759,11 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
             <span className="font-mono shrink-0 text-slate-500">{filteredRows.length} সারি</span>
           </div>
 
-          <div className="relative w-full max-w-full overflow-x-auto overscroll-x-contain touch-pan-x">
+          <div className="relative w-full max-w-full overflow-x-auto overscroll-x-contain touch-pan-x touch-pan-y">
             <table className="w-full min-w-[1040px] text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-100 text-[11px] font-semibold text-slate-700 border-b border-slate-300">
-                  <th className="py-2 px-2 text-center border-r border-slate-200 w-9 sticky left-0 z-10 bg-slate-100 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]">
+                  <th className="py-2 px-2 text-center border-r border-slate-200 w-9 sticky left-0 z-10 bg-slate-100 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)] touch-pan-y">
                     #
                   </th>
                   <th className="py-2 px-2 text-left border-r border-slate-200 whitespace-nowrap">
@@ -805,7 +805,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                     key={row.id}
                     className="hover:bg-teal-50/30 transition-colors bg-white"
                   >
-                    <td className="py-1 px-2 text-center font-mono text-[11px] text-slate-400 border-r border-slate-200 sticky left-0 z-10 bg-slate-50 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]">
+                    <td className="py-1 px-2 text-center font-mono text-[11px] text-slate-400 border-r border-slate-200 sticky left-0 z-10 bg-slate-50 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)] touch-pan-y select-none">
                       {idx + 1}
                     </td>
                     <td className="p-0.5 border-r border-slate-200">
