@@ -628,6 +628,130 @@ ${existingStyleNotes.length ? `আগে জানা এই লেখকের 
   }
 });
 
+const GREY_SCHEMA = {
+  type: "object",
+  properties: {
+    rows: {
+      type: "array",
+      description:
+        "Ordered rows from top to bottom across the double-page Grey Register book.",
+      items: {
+        type: "object",
+        properties: {
+          date: {
+            type: "string",
+            description:
+              "Date from leftmost column in English digits DD-MM-YY (e.g. 30-11-26, 01-12-26). Carry forward the date downward for blank date rows until a new date appears.",
+          },
+          serialNumber: {
+            type: "string",
+            description:
+              "Serial number from the 2nd column on the left page in English digits ONLY without 'L-' (e.g. '706', '707', '708').",
+          },
+          partyName: {
+            type: "string",
+            description:
+              "Party name from the 4th column on the left page (e.g. লিউজা, পাকিজা, কটন ফেয়ার, রবিন টেক্সটাইল, ড্রীম ফেব্রিক্স). Note: SKIP the 3rd challan/number column completely.",
+          },
+          construction: {
+            type: "string",
+            description:
+              "Fabric construction from the 6th column on the left page in English digits (e.g. '50×50', '40×40', '60×60', '60×70'). SKIP the small narrow mark column between partyName and construction.",
+          },
+          quality: {
+            type: "string",
+            description:
+              "Fabric quality written in the 7th column on the left page (e.g. সালোয়ার, ওড়না, পপলিন, ভয়েল, বডি). Leave empty string '' if that cell is blank—do NOT fill down from above.",
+          },
+          bahar: {
+            type: "string",
+            description:
+              "Cloth width (বহর) from the narrow leftmost column on the right page in English digits (e.g. '41', '47', '44', '37', '36.5', '42'). Leave empty string '' if that cell is blank—do NOT fill down from above.",
+          },
+          lotYards: {
+            type: "number",
+            description:
+              "Grey Lot yardage number (লট) from the 3rd column on the right page (large numbers like 10395, 34430, 14870, 8082). Note: SKIP the 2nd piece-count column (55, 164, 62, 47, 59, etc.) right before Lot.",
+          },
+          greyParty: {
+            type: "string",
+            description:
+              "Grey supplier/mill name (গ্রে ঘর) from the 4th column on the right page (e.g. মাহিয়া টেক্সটাইল, বুলবুল ট্রেডিং, সাইমা ট্রেডার্স, কোয়ালিটি ফেব্রিক্স, ভাই-ভাই টেক্সটাইল). If ditto marks ('\"', ',,', dots) appear, repeat the greyParty name from the row above. IGNORE the last 3 rightmost columns.",
+          },
+        },
+        required: [
+          "date",
+          "serialNumber",
+          "partyName",
+          "construction",
+          "quality",
+          "bahar",
+          "lotYards",
+          "greyParty",
+        ],
+      },
+    },
+  },
+  required: ["rows"],
+};
+
+function buildGreySystemInstruction(): string {
+  return `You are an expert OCR and Bengali handwriting specialist for Bangladeshi textile dyeing & finishing **Grey Register books (গ্রে রেজিস্টার খাতা)** spanning left and right facing pages.
+
+EXACT COLUMN MAPPING FROM LEFT PAGE TO RIGHT PAGE (FOLLOW STRICTLY):
+LEFT PAGE:
+1. Col 1 — তারিখ (Date): Written at the far left corner (e.g. ৩০.১১.২৬ -> "30-11-26", ০১.১২.২৬ -> "01-12-26"). When rows below have blank dates, FILL FORWARD the same date downward until a new date appears! Output in English digits DD-MM-YY.
+2. Col 2 — সিরিয়াল নাম্বার (Serial Number): Next to date (e.g. ৭০৬ -> "706", ৭০৭ -> "707", ৭০৮ -> "708"). Output ONLY English digits (0-9), NEVER include "L" or "L-".
+3. Col 3 — [SKIP THIS COLUMN]: Ignore challan/bill reference numbers with checkmarks (like ৩৩৩২, ১২, ৫৬০, ৭৬৭).
+4. Col 4 — পার্টির নাম (Party Name): e.g. লিউজা, পাকিজা, কটন ফেয়ার, রবিন টেক্সটাইল, ড্রীম ফেব্রিক্স, অগ্রদূত বস্ত্রালয়, নূর টেক্সটাইল, তানভির ফেব্রিক্স, ফয়সাল টেক্সটাইল, আলিফ টেক্সটাইল, মিম ফ্যাশন, হোসেনা.
+5. Col 5 — [SKIP THIS COLUMN]: Ignore the small narrow mark/note column immediately after party name.
+6. Col 6 — কনস্ট্রাকশন (Construction): e.g. ৫০×৫০ -> "50×50", ৪০×৪০ -> "40×40", ৬০×৬০ -> "60×60", ৬০×৭০ -> "60×70". Always convert digits to English (0-9).
+7. Col 7 — কোয়ালিটি (Quality): Written only on some rows (e.g. সালোয়ার, ওড়না, পপলিন, ভয়েল, বডি). Keep exact value if written on that row; if blank on that row, return "" (DO NOT copy down from above).
+
+RIGHT PAGE (aligned row-by-row with the left page):
+8. Col 1 (narrow edge column) — বহর (Bahar / Width): Numbers written only on some rows (e.g. ৪১ -> "41", ৪৭ -> "47", ৪৪ -> "44", ৩৭ -> "37", ৩৬½ -> "36.5", ৪২ -> "42"). Convert to English digits; if blank on that row, return "" (DO NOT copy down from above).
+9. Col 2 — [SKIP THIS COLUMN]: Ignore the small piece/than numbers (like ৫৫, ১৬৪, ৬২, ৪৭, ৫৯, ৯২, ৮৭, ৯৩, ২০০).
+10. Col 3 — লট (Lot Yardage): Large numbers (e.g. ১০৩৯৫ -> 10395, ৩৪৪৩০ -> 34430, ১৪৮৭০ -> 14870, ৮০৮২ -> 8082, ১৪৪২৬ -> 14426). Convert Bengali digits ০-৯ accurately to English numeric value.
+11. Col 4 — গ্রে ঘর (Grey Mill / Supplier): e.g. মাহিয়া টেক্সটাইল, বুলবুল ট্রেডিং, সাইমা ট্রেডার্স, কোয়ালিটি ফেব্রিক্স, ভাই-ভাই টেক্সটাইল, জে.এস.কে টেক্সটাইল, সুলতান টেক্সটাইল, অরিন টেক্সটাইল, মাহিরা টেক্সটাইল, টি.আর.এম.এস, বটহার টেক্সটাইল, মামুন টেক্সটাইল, গ্রান্ড ভূঁইয়া. When ditto marks ("", ,, or dots) appear, repeat the previous row's greyParty!
+12. Last 3 rightmost columns — [SKIP ALL 3]: Ignore rate/bill/paid/signature columns (বটহার, Paid, মনির, সালাম, xx, etc.).
+
+CRITICAL DIGIT RULES:
+- Convert ALL handwritten Bengali digits (০=0, ১=1, ২=2, ৩=3, ৪=4, ৫=5, ৬=6, ৭=7, ৮=8, ৯=9) strictly into English digits (0-9).
+- Double check every handwritten digit in Serial and Lot columns carefully (watch out for ৩ vs ৬, ৭ vs ২, ৫ vs ৯, ৪ vs ৮).`;
+}
+
+app.post("/api/analyze-grey", async (req, res) => {
+  try {
+    const img = extractImageFromBody((req.body ?? {}) as Record<string, unknown>);
+    if (img.error || !img.base64Data) {
+      return res.status(img.error?.status || 400).json({
+        error: img.error?.message || "অনুগ্রহ করে একটি বৈধ গ্রে রেজিস্টার ছবি দিন।",
+      });
+    }
+
+    const result = await runVisionWithPool({
+      systemInstruction: buildGreySystemInstruction(),
+      promptText:
+        "এই দুই পৃষ্ঠার গ্রে রেজিস্টার খাতার প্রতিটি সারি বাম থেকে ডান পর্যন্ত নির্ধারিত কলাম অনুযায়ী পড়ো। তারিখ ফাঁকা থাকলে উপরের তারিখ নিচে নামিয়ে পূরণ করো, কোয়ালিটি ও বহর শুধু লেখা থাকলে দাও নইলে ফাঁকা রাখো, বাদ দেওয়া ৩টি কলাম (চালান নম্বর, পার্টি-পরবর্তী ছোট ঘর, লটের আগের সংখ্যা ঘর এবং ডানের শেষ ৩ ঘর) সম্পূর্ণ বাদ দাও, গ্রে ঘরে ডট/কমা থাকলে উপরের নাম বসাও, এবং সব সংখ্যা ইংরেজি ডিজিটে (0-9) ও L ছাড়া দাও।",
+      mimeType: img.mimeType,
+      base64Data: img.base64Data,
+      schema: GREY_SCHEMA,
+    });
+
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json(result.data);
+  } catch (err: unknown) {
+    console.error("Grey analysis error:", err);
+    const message =
+      err instanceof Error ? err.message : "গ্রে খাতার ছবি বিশ্লেষণ করতে সমস্যা হয়েছে।";
+    return res.status(500).json({
+      error: `গ্রে খাতার ছবি পড়তে সমস্যা হয়েছে: ${message}`,
+    });
+  }
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");

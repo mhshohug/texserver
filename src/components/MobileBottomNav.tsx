@@ -1,5 +1,5 @@
 import React from "react";
-import { Calculator, Search, BookOpen, FolderOpen } from "lucide-react";
+import { Calculator, Layers, Search, BookOpen, FolderOpen } from "lucide-react";
 import type { AppView } from "./TopBar";
 
 interface MobileBottomNavProps {
@@ -17,6 +17,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     icon: React.FC<{ className?: string }>;
   }> = [
     { id: "workspace", label: "হিসাব", icon: Calculator },
+    { id: "grey", label: "গ্রে এন্ট্রি", icon: Layers },
     { id: "sheets", label: "শিট সার্চ", icon: Search },
     { id: "glossary", label: "শব্দকোষ", icon: BookOpen },
     { id: "saved", label: "সংরক্ষিত", icon: FolderOpen },
@@ -25,7 +26,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   return (
     <nav
       aria-label="মোবাইল নেভিগেশন"
-      className="no-print md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-4"
+      className="no-print md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5"
     >
       {items.map((item) => {
         const Icon = item.icon;

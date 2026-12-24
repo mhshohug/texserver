@@ -1,7 +1,7 @@
 import React from "react";
 import { Upload } from "lucide-react";
 
-export type AppView = "workspace" | "sheets" | "glossary" | "photo" | "saved";
+export type AppView = "workspace" | "grey" | "sheets" | "glossary" | "photo" | "saved";
 
 interface TopBarProps {
   activeView: AppView;
@@ -16,6 +16,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const navItems: Array<{ id: AppView; label: string }> = [
     { id: "workspace", label: "হিসাব বোর্ড" },
+    { id: "grey", label: "গ্রে এন্ট্রি" },
     { id: "sheets", label: "গুগল শিট সার্চ" },
     { id: "glossary", label: "শব্দকোষ ও AI" },
     { id: "photo", label: "খাতার ছবি" },

@@ -22,6 +22,13 @@ import { ConfirmSheetModal } from "./components/ConfirmSheetModal";
 import { ConfirmActionModal } from "./components/ConfirmActionModal";
 import { SheetSearchView } from "./components/SheetSearchView";
 import { GlossaryView } from "./components/GlossaryView";
+import { GreyEntryView } from "./components/GreyEntryView";
+import type { GreyEntryRow, GreyRegisterPage } from "./types/grey";
+import {
+  appendGreyPageToSheet,
+  fetchGreyRowsFromSheet,
+  overwriteGreyRowsInSheet,
+} from "./services/greySheets";
 import {
   DEFAULT_GLOSSARY,
   SAMPLE_LEDGER_PAGE,
@@ -374,6 +381,20 @@ export default function App() {
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
 
+  // Separate Grey Entry state (zero interference with existing হিসাব বোর্ড)
+  const [savedGreyRows, setSavedGreyRows] = useState<GreyEntryRow[]>([]);
+  const [greyDraftPage, setGreyDraftPage] = useState<GreyRegisterPage | null>(() => {
+    try {
+      const raw = localStorage.getItem("khata_hisab_grey_draft_v1");
+      return raw ? (JSON.parse(raw) as GreyRegisterPage) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [isLoadingGreySheet, setIsLoadingGreySheet] = useState(false);
+  const [greySheetError, setGreySheetError] = useState<string | null>(null);
+  const [greySuccessMsg, setGreySuccessMsg] = useState<string | null>(null);
+
   const activePage = useMemo(
     () => pages.find((p) => p.id === activePageId) ?? pages[0],
     [pages, activePageId]
@@ -443,6 +464,13 @@ export default function App() {
         setPages((prev) =>
           prev.map((p) => applyCarryForwardSerialsToPage(p, records, prev))
         );
+
+        // Non-blocking background load for separate গ্রে এন্ট্রি tab
+        fetchGreyRowsFromSheet(accessToken, sheet.spreadsheetId)
+          .then((greyRows) => setSavedGreyRows(greyRows))
+          .catch(() => {
+            // Do not disturb existing workspace if grey tab isn't accessible yet
+          });
 
         if (remoteGlossary) {
           setGlossary((prev) => {
@@ -632,6 +660,21 @@ export default function App() {
       // Ignore
     }
   }, [glossary]);
+
+  useEffect(() => {
+    try {
+      if (greyDraftPage) {
+        localStorage.setItem(
+          "khata_hisab_grey_draft_v1",
+          JSON.stringify(greyDraftPage)
+        );
+      } else {
+        localStorage.removeItem("khata_hisab_grey_draft_v1");
+      }
+    } catch {
+      // Ignore quota errors
+    }
+  }, [greyDraftPage]);
 
   const updateActivePage = (updater: (page: LedgerPage) => LedgerPage) => {
     setPages((prev) =>
@@ -1922,7 +1965,90 @@ export default function App() {
           </div>
         )}
 
-        {activeView === "sheets" ? (
+        {activeView === "grey" ? (
+          <GreyEntryView
+            sheetRecords={sheetRecords}
+            spreadsheetUrl={spreadsheetUrl}
+            savedGreyRows={savedGreyRows}
+            draftPage={greyDraftPage}
+            isLoadingGreySheet={isLoadingGreySheet}
+            greySheetError={greySheetError}
+            greySuccessMsg={greySuccessMsg}
+            onUpdateDraftPage={setGreyDraftPage}
+            onClearMessages={() => {
+              setGreySheetError(null);
+              setGreySuccessMsg(null);
+            }}
+            onRefreshGreySheet={async () => {
+              if (!user) {
+                setNeedsAuth(true);
+                return;
+              }
+              setIsLoadingGreySheet(true);
+              setGreySheetError(null);
+              try {
+                const { accessToken, sheetId } = await ensureSheetReady();
+                const [freshLedger, freshGrey] = await Promise.all([
+                  fetchLedgerRecordsFromSheet(accessToken, sheetId),
+                  fetchGreyRowsFromSheet(accessToken, sheetId),
+                ]);
+                setSheetRecords(freshLedger);
+                setSavedGreyRows(freshGrey);
+              } catch (err) {
+                setGreySheetError(handleWorkspaceError(err));
+              } finally {
+                setIsLoadingGreySheet(false);
+              }
+            }}
+            onSaveDraftToSheet={async (draft) => {
+              if (!user) {
+                setNeedsAuth(true);
+                return;
+              }
+              setGreySheetError(null);
+              setGreySuccessMsg(null);
+              try {
+                const { accessToken, sheetId } = await ensureSheetReady();
+                const added = await appendGreyPageToSheet(
+                  accessToken,
+                  sheetId,
+                  draft
+                );
+                const refreshed = await fetchGreyRowsFromSheet(accessToken, sheetId);
+                setSavedGreyRows(refreshed);
+                setGreyDraftPage(null);
+                setGreySuccessMsg(
+                  `সফলভাবে ${added}টি গ্রে এন্ট্রি Google Sheet-এর “গ্রে এন্ট্রি” ট্যাবে সেভ হয়েছে।`
+                );
+              } catch (err) {
+                setGreySheetError(handleWorkspaceError(err));
+              }
+            }}
+            onSaveEditedSheetRows={async (editedRows) => {
+              if (!user) {
+                setNeedsAuth(true);
+                return;
+              }
+              setGreySheetError(null);
+              setGreySuccessMsg(null);
+              try {
+                const { accessToken, sheetId } = await ensureSheetReady();
+                const count = await overwriteGreyRowsInSheet(
+                  accessToken,
+                  sheetId,
+                  editedRows
+                );
+                const refreshed = await fetchGreyRowsFromSheet(accessToken, sheetId);
+                setSavedGreyRows(refreshed);
+                setGreySuccessMsg(
+                  `গ্রে এন্ট্রি শিটের ${count}টি সারি সফলভাবে আপডেট হয়েছে।`
+                );
+              } catch (err) {
+                setGreySheetError(handleWorkspaceError(err));
+              }
+            }}
+          />
+        ) : activeView === "sheets" ? (
           <SheetSearchView
             records={sheetRecords}
             spreadsheetUrl={spreadsheetUrl}
