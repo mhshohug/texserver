@@ -388,7 +388,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
     : [];
 
   return (
-    <div className="space-y-3.5">
+    <div className="w-full min-w-0 space-y-3.5">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
         <div>
@@ -670,13 +670,13 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
           </p>
         </div>
       ) : (
-        <div className="bg-white border border-slate-300 rounded-xl overflow-hidden shadow-xs">
-          <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
-            <span>ডান-বাম স্ক্রল করে পুরো শিট দেখুন ও এডিট করুন</span>
-            <span className="font-mono">{filteredRows.length} সারি</span>
+        <div className="w-full min-w-0 bg-white border border-slate-300 rounded-xl overflow-hidden shadow-xs">
+          <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span className="truncate">ডান-বাম স্ক্রল করে পুরো শিট দেখুন ও এডিট করুন</span>
+            <span className="font-mono shrink-0">{filteredRows.length} সারি</span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="w-full max-w-full overflow-x-auto overscroll-x-contain touch-pan-x">
             <table className="w-full min-w-[960px] text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-100 text-[11px] font-semibold text-slate-700 border-b border-slate-300">

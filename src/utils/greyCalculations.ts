@@ -161,6 +161,7 @@ export interface SheetEntryGreyBalance {
     lotYards: number;
     greyParty: string;
   }>;
+  matchedGreyRows: GreyEntryRow[];
   targetLotYards: number;
   usedBeforeYards: number;
   availableBeforeThisEntry: number;
@@ -193,6 +194,7 @@ export function computeAllSheetGreyBalances(
       greyParties: Set<string>;
       partyNames: Set<string>;
       photos: GreyPhotoItem[];
+      rows: GreyEntryRow[];
       fallbackProgram: string;
     }
   >();
@@ -217,10 +219,12 @@ export function computeAllSheetGreyBalances(
           greyParties: new Set(),
           partyNames: new Set(),
           photos: [],
+          rows: [],
           fallbackProgram: "",
         };
         greyMetaBySerial.set(s, meta);
       }
+      meta.rows.push(gr);
       if (gr.greyParty.trim()) meta.greyParties.add(gr.greyParty.trim());
       if (gr.partyName.trim()) meta.partyNames.add(gr.partyName.trim());
       if (gr.program.trim() && !meta.fallbackProgram) {
@@ -305,6 +309,7 @@ export function computeAllSheetGreyBalances(
       lotYards: number;
       greyParty: string;
     }>;
+    matchedGreyRows: GreyEntryRow[];
     targetLotYards: number;
     usedBeforeYards: number;
     availableBeforeThisEntry: number;
@@ -343,6 +348,8 @@ export function computeAllSheetGreyBalances(
       lotYards: number;
       greyParty: string;
     }> = [];
+    const matchedGreyRows: GreyEntryRow[] = [];
+    const seenRowIds = new Set<string>();
     const greyPartySet = new Set<string>();
     const photos: GreyPhotoItem[] = [];
     const seenPhotoUrls = new Set<string>();
@@ -361,6 +368,12 @@ export function computeAllSheetGreyBalances(
           });
         }
         if (meta) {
+          for (const rowItem of meta.rows) {
+            if (!seenRowIds.has(rowItem.id)) {
+              seenRowIds.add(rowItem.id);
+              matchedGreyRows.push(rowItem);
+            }
+          }
           for (const ph of meta.photos) {
             if (!seenPhotoUrls.has(ph.photoUrl)) {
               seenPhotoUrls.add(ph.photoUrl);
@@ -382,6 +395,7 @@ export function computeAllSheetGreyBalances(
         savedProgramValue: programSerials.join(", "),
         activeSerials,
         lotBreakdown: [],
+        matchedGreyRows: [],
         targetLotYards: 0,
         usedBeforeYards: 0,
         availableBeforeThisEntry: 0,
@@ -436,6 +450,7 @@ export function computeAllSheetGreyBalances(
       savedProgramValue: programSerials.join(", "),
       activeSerials,
       lotBreakdown,
+      matchedGreyRows,
       targetLotYards,
       usedBeforeYards,
       availableBeforeThisEntry,
@@ -487,6 +502,7 @@ export function computeAllSheetGreyBalances(
       savedProgramValue: tr.savedProgramValue,
       activeSerials: tr.activeSerials,
       lotBreakdown: tr.lotBreakdown,
+      matchedGreyRows: tr.matchedGreyRows,
       targetLotYards: tr.targetLotYards,
       usedBeforeYards: tr.usedBeforeYards,
       availableBeforeThisEntry: tr.availableBeforeThisEntry,

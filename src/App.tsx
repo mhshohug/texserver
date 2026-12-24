@@ -1846,7 +1846,7 @@ export default function App() {
   })();
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 overflow-x-hidden">
       <TopBar
         activeView={activeView}
         onChangeView={setActiveView}
@@ -1856,7 +1856,7 @@ export default function App() {
         }}
       />
 
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-4 sm:py-5 pb-24 md:pb-8 space-y-5">
+      <main className="flex-1 w-full min-w-0 max-w-[1440px] mx-auto px-3.5 sm:px-6 py-4 sm:py-5 pb-24 md:pb-8 space-y-5">
         {/* Account & Google Sheet Connection Strip — Clean mobile card + desktop row */}
         <div className="no-print bg-white sm:bg-transparent border border-slate-200 sm:border-0 sm:border-b sm:rounded-none rounded-xl px-3.5 py-2.5 sm:px-0 sm:py-0 sm:pb-3 text-xs text-slate-600 space-y-2 sm:space-y-0 sm:flex sm:items-center sm:justify-between sm:gap-3">
           <div className="flex items-center justify-between gap-2 min-w-0 sm:justify-start">
@@ -2147,6 +2147,37 @@ export default function App() {
                   assignment
                 );
                 setProgramAssignments(nextAssignments);
+              } catch (err) {
+                throw new Error(handleWorkspaceError(err));
+              }
+            }}
+            onUploadGreyRowPhoto={async (row, file) => {
+              if (!user) {
+                setNeedsAuth(true);
+                throw new Error("ছবি আপলোড করতে আগে Google অ্যাকাউন্টে সাইন ইন করুন।");
+              }
+              try {
+                const { accessToken, sheetId } = await ensureSheetReady();
+                const driveUrl = await uploadGreyPhotoToDrive(
+                  accessToken,
+                  file,
+                  `${row.partyName || "grey"}-${row.serialNumber || "program"}`
+                );
+                if (row.rowIndex) {
+                  await updateGreyRowPhotoInSheet(
+                    accessToken,
+                    sheetId,
+                    row.rowIndex,
+                    driveUrl
+                  );
+                }
+                setSavedGreyRows((prev) =>
+                  prev.map((r) =>
+                    r.id === row.id || (row.rowIndex && r.rowIndex === row.rowIndex)
+                      ? { ...r, photoUrl: driveUrl }
+                      : r
+                  )
+                );
               } catch (err) {
                 throw new Error(handleWorkspaceError(err));
               }

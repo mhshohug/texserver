@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
   Search,
   RefreshCw,
@@ -12,6 +12,9 @@ import {
   CheckCircle2,
   AlertCircle,
   Image as ImageIcon,
+  Camera,
+  Upload,
+  X,
 } from "lucide-react";
 import type { DigitMode, SheetLedgerRecord } from "../types/ledger";
 import type { GreyEntryRow, ProgramAssignment } from "../types/grey";
@@ -49,6 +52,7 @@ interface SheetSearchViewProps {
     summaryLabel: string
   ) => void;
   onSaveEntryProgram: (assignment: ProgramAssignment) => Promise<void>;
+  onUploadGreyRowPhoto?: (row: GreyEntryRow, file: File) => Promise<void>;
 }
 
 export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
@@ -64,6 +68,7 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
   onRequestUpgradeSheet,
   onRequestDeleteRecords,
   onSaveEntryProgram,
+  onUploadGreyRowPhoto,
 }) => {
   const [query, setQuery] = useState("");
   const [searchMode, setSearchMode] = useState<SearchFieldMode>("all");
@@ -76,7 +81,31 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
   const [photoViewer, setPhotoViewer] = useState<{
     title: string;
     photos: GreyPhotoItem[];
+    targetRow?: GreyEntryRow;
   } | null>(null);
+  const [photoUploadRow, setPhotoUploadRow] = useState<GreyEntryRow | null>(null);
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [rowPhotoError, setRowPhotoError] = useState<string | null>(null);
+  const rowFileRef = useRef<HTMLInputElement>(null);
+  const rowCameraRef = useRef<HTMLInputElement>(null);
+
+  const handleRowPhotoSelected = async (file: File) => {
+    if (!photoUploadRow || !onUploadGreyRowPhoto || !file.type.startsWith("image/")) {
+      return;
+    }
+    setIsUploadingPhoto(true);
+    setRowPhotoError(null);
+    try {
+      await onUploadGreyRowPhoto(photoUploadRow, file);
+      setPhotoUploadRow(null);
+    } catch (err: unknown) {
+      setRowPhotoError(
+        err instanceof Error ? err.message : "ছবি আপলোড করা যায়নি।"
+      );
+    } finally {
+      setIsUploadingPhoto(false);
+    }
+  };
 
   const greyBalanceMap = useMemo(
     () =>
@@ -688,6 +717,100 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                     </div>
                   </div>
 
+                  {/* Full Grey Entry Details per Linked Lot */}
+                  {greyBal.matchedGreyRows.length > 0 && (
+                    <div className="pt-2 border-t border-teal-100/80 space-y-1.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {greyBal.matchedGreyRows.map((gr) => (
+                          <div
+                            key={gr.id}
+                            className="bg-white/90 border border-teal-200/70 rounded-lg px-2.5 py-2 text-[11px] flex items-start justify-between gap-2"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span className="font-mono font-bold text-teal-950">
+                                  সিরিয়াল {gr.serialNumber || "—"}
+                                </span>
+                                <span className="font-mono font-bold text-slate-900 tabular-nums">
+                                  {formatNumber(gr.lotYards, digitMode)} গজ
+                                </span>
+                                {gr.date && (
+                                  <span className="font-mono text-slate-500">
+                                    ({gr.date})
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-600">
+                                {gr.partyName && (
+                                  <span className="font-medium text-slate-800">
+                                    পার্টি: {gr.partyName}
+                                  </span>
+                                )}
+                                {gr.construction && (
+                                  <span className="font-mono">
+                                    · কনস্ট্রাকশন: {gr.construction}
+                                  </span>
+                                )}
+                                {gr.quality && (
+                                  <span>· কোয়ালিটি: {gr.quality}</span>
+                                )}
+                                {gr.bahar && (
+                                  <span className="font-mono">
+                                    · বহর: {gr.bahar}
+                                  </span>
+                                )}
+                                {gr.greyParty && (
+                                  <span>· গ্রে ঘর: {gr.greyParty}</span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              {gr.photoUrl ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPhotoViewer({
+                                      title: `${gr.partyName || group.partyName} · সিরিয়াল ${gr.serialNumber}`,
+                                      photos: [
+                                        {
+                                          serialNumber: gr.serialNumber,
+                                          greyParty: gr.greyParty,
+                                          partyName: gr.partyName,
+                                          photoUrl: gr.photoUrl!,
+                                        },
+                                      ],
+                                      targetRow: gr,
+                                    })
+                                  }
+                                  className="min-h-[30px] inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md cursor-pointer"
+                                >
+                                  <ImageIcon className="w-3 h-3" aria-hidden="true" />
+                                  <span>ছবি</span>
+                                </button>
+                              ) : (
+                                onUploadGreyRowPhoto && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRowPhotoError(null);
+                                      setPhotoUploadRow(gr);
+                                    }}
+                                    className="min-h-[30px] inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-900 border border-slate-200 rounded-md cursor-pointer"
+                                  >
+                                    <Camera className="w-3 h-3" aria-hidden="true" />
+                                    <span>+ ছবি</span>
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {feedback && (
                     <div
                       className={`flex items-center gap-1.5 text-[11px] font-medium ${
@@ -776,7 +899,120 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
         photos={photoViewer?.photos || []}
         accessToken={accessToken}
         onClose={() => setPhotoViewer(null)}
+        onRequestChangePhoto={
+          photoViewer?.targetRow && onUploadGreyRowPhoto
+            ? () => {
+                const target = photoViewer.targetRow!;
+                setPhotoViewer(null);
+                setRowPhotoError(null);
+                setPhotoUploadRow(target);
+              }
+            : undefined
+        }
       />
+
+      {photoUploadRow && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sheet-row-photo-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h2
+                  id="sheet-row-photo-title"
+                  className="text-base font-bold text-slate-900 font-display"
+                >
+                  প্রোগ্রামের ছবি যোগ করুন
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  সিরিয়াল:{" "}
+                  <span className="font-mono font-semibold text-slate-700">
+                    {photoUploadRow.serialNumber || "—"}
+                  </span>
+                  {photoUploadRow.partyName ? ` · ${photoUploadRow.partyName}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isUploadingPhoto && setPhotoUploadRow(null)}
+                disabled={isUploadingPhoto}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {rowPhotoError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 flex items-start gap-2 text-xs text-red-800">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                  <span>{rowPhotoError}</span>
+                </div>
+              )}
+
+              {isUploadingPhoto ? (
+                <div className="py-10 flex flex-col items-center gap-3 text-center">
+                  <Loader2 className="w-7 h-7 text-teal-700 animate-spin" />
+                  <p className="text-sm font-semibold text-slate-900">
+                    ছবি আপলোড ও সেভ হচ্ছে...
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <p className="text-xs text-slate-600">
+                    এই সিরিয়ালের প্রোগ্রামের ছবি আপলোড করলে তা গ্রে এন্ট্রি ও গুগল শিট সার্চ—দুই জায়গা থেকেই দেখা যাবে।
+                  </p>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => rowFileRef.current?.click()}
+                      className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+                    >
+                      <Upload className="w-4 h-4" />
+                      <span>গ্যালারি থেকে নিন</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => rowCameraRef.current?.click()}
+                      className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>ক্যামেরা দিয়ে তুলুন</span>
+                    </button>
+                  </div>
+                </>
+              )}
+
+              <input
+                ref={rowFileRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleRowPhotoSelected(f);
+                  e.target.value = "";
+                }}
+              />
+              <input
+                ref={rowCameraRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleRowPhotoSelected(f);
+                  e.target.value = "";
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
