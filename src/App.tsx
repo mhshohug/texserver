@@ -23,13 +23,20 @@ import { ConfirmActionModal } from "./components/ConfirmActionModal";
 import { SheetSearchView } from "./components/SheetSearchView";
 import { GlossaryView } from "./components/GlossaryView";
 import { GreyEntryView } from "./components/GreyEntryView";
-import type { GreyEntryRow, GreyRegisterPage } from "./types/grey";
+import type {
+  GreyEntryRow,
+  GreyRegisterPage,
+  ProgramAssignment,
+} from "./types/grey";
 import {
   appendGreyPageToSheet,
   fetchGreyRowsFromSheet,
+  fetchProgramAssignmentsFromSheet,
   overwriteGreyRowsInSheet,
-  saveProgramForSerialInGreySheet,
+  saveProgramAssignmentToSheet,
+  updateGreyRowPhotoInSheet,
 } from "./services/greySheets";
+import { uploadGreyPhotoToDrive } from "./services/driveImages";
 import {
   DEFAULT_GLOSSARY,
   SAMPLE_LEDGER_PAGE,
@@ -384,6 +391,7 @@ export default function App() {
 
   // Separate Grey Entry state (zero interference with existing হিসাব বোর্ড)
   const [savedGreyRows, setSavedGreyRows] = useState<GreyEntryRow[]>([]);
+  const [programAssignments, setProgramAssignments] = useState<ProgramAssignment[]>([]);
   const [greyDraftPage, setGreyDraftPage] = useState<GreyRegisterPage | null>(() => {
     try {
       const raw = localStorage.getItem("khata_hisab_grey_draft_v1");
@@ -466,11 +474,17 @@ export default function App() {
           prev.map((p) => applyCarryForwardSerialsToPage(p, records, prev))
         );
 
-        // Non-blocking background load for separate গ্রে এন্ট্রি tab
-        fetchGreyRowsFromSheet(accessToken, sheet.spreadsheetId)
-          .then((greyRows) => setSavedGreyRows(greyRows))
+        // Non-blocking background load for separate গ্রে এন্ট্রি & প্রোগ্রাম tabs
+        Promise.all([
+          fetchGreyRowsFromSheet(accessToken, sheet.spreadsheetId),
+          fetchProgramAssignmentsFromSheet(accessToken, sheet.spreadsheetId),
+        ])
+          .then(([greyRows, progList]) => {
+            setSavedGreyRows(greyRows);
+            setProgramAssignments(progList);
+          })
           .catch(() => {
-            // Do not disturb existing workspace if grey tab isn't accessible yet
+            // Do not disturb existing workspace if grey tabs aren't accessible yet
           });
 
         if (remoteGlossary) {
@@ -1968,6 +1982,7 @@ export default function App() {
 
         {activeView === "grey" ? (
           <GreyEntryView
+            accessToken={token}
             spreadsheetUrl={spreadsheetUrl}
             savedGreyRows={savedGreyRows}
             draftPage={greyDraftPage}
@@ -1988,16 +2003,49 @@ export default function App() {
               setGreySheetError(null);
               try {
                 const { accessToken, sheetId } = await ensureSheetReady();
-                const [freshLedger, freshGrey] = await Promise.all([
+                const [freshLedger, freshGrey, freshPrograms] = await Promise.all([
                   fetchLedgerRecordsFromSheet(accessToken, sheetId),
                   fetchGreyRowsFromSheet(accessToken, sheetId),
+                  fetchProgramAssignmentsFromSheet(accessToken, sheetId),
                 ]);
                 setSheetRecords(freshLedger);
                 setSavedGreyRows(freshGrey);
+                setProgramAssignments(freshPrograms);
               } catch (err) {
                 setGreySheetError(handleWorkspaceError(err));
               } finally {
                 setIsLoadingGreySheet(false);
+              }
+            }}
+            onUploadRowPhoto={async (row, file, mode) => {
+              if (!user) {
+                setNeedsAuth(true);
+                throw new Error("ছবি আপলোড করতে আগে Google অ্যাকাউন্টে সাইন ইন করুন।");
+              }
+              try {
+                const { accessToken, sheetId } = await ensureSheetReady();
+                const driveUrl = await uploadGreyPhotoToDrive(
+                  accessToken,
+                  file,
+                  `${row.partyName || "grey"}-${row.serialNumber || "program"}`
+                );
+                if (mode === "sheet" && row.rowIndex) {
+                  await updateGreyRowPhotoInSheet(
+                    accessToken,
+                    sheetId,
+                    row.rowIndex,
+                    driveUrl
+                  );
+                  setSavedGreyRows((prev) =>
+                    prev.map((r) =>
+                      r.rowIndex === row.rowIndex ? { ...r, photoUrl: driveUrl } : r
+                    )
+                  );
+                  setGreySuccessMsg("প্রোগ্রামের ছবি Google Drive ও শিটে সেভ হয়েছে।");
+                }
+                return driveUrl;
+              } catch (err) {
+                throw new Error(handleWorkspaceError(err));
               }
             }}
             onSaveDraftToSheet={async (draft) => {
@@ -2009,11 +2057,23 @@ export default function App() {
               setGreySuccessMsg(null);
               try {
                 const { accessToken, sheetId } = await ensureSheetReady();
-                const added = await appendGreyPageToSheet(
-                  accessToken,
-                  sheetId,
-                  draft
+                const preparedRows = await Promise.all(
+                  draft.rows.map(async (r) => {
+                    if (r.photoUrl && r.photoUrl.startsWith("data:")) {
+                      const driveUrl = await uploadGreyPhotoToDrive(
+                        accessToken,
+                        r.photoUrl,
+                        `${r.partyName || "grey"}-${r.serialNumber || "program"}`
+                      );
+                      return { ...r, photoUrl: driveUrl };
+                    }
+                    return r;
+                  })
                 );
+                const added = await appendGreyPageToSheet(accessToken, sheetId, {
+                  ...draft,
+                  rows: preparedRows,
+                });
                 const refreshed = await fetchGreyRowsFromSheet(accessToken, sheetId);
                 setSavedGreyRows(refreshed);
                 setGreyDraftPage(null);
@@ -2033,10 +2093,23 @@ export default function App() {
               setGreySuccessMsg(null);
               try {
                 const { accessToken, sheetId } = await ensureSheetReady();
+                const preparedRows = await Promise.all(
+                  editedRows.map(async (r) => {
+                    if (r.photoUrl && r.photoUrl.startsWith("data:")) {
+                      const driveUrl = await uploadGreyPhotoToDrive(
+                        accessToken,
+                        r.photoUrl,
+                        `${r.partyName || "grey"}-${r.serialNumber || "program"}`
+                      );
+                      return { ...r, photoUrl: driveUrl };
+                    }
+                    return r;
+                  })
+                );
                 const count = await overwriteGreyRowsInSheet(
                   accessToken,
                   sheetId,
-                  editedRows
+                  preparedRows
                 );
                 const refreshed = await fetchGreyRowsFromSheet(accessToken, sheetId);
                 setSavedGreyRows(refreshed);
@@ -2052,6 +2125,8 @@ export default function App() {
           <SheetSearchView
             records={sheetRecords}
             savedGreyRows={savedGreyRows}
+            programAssignments={programAssignments}
+            accessToken={token}
             spreadsheetUrl={spreadsheetUrl}
             isLoading={isLoadingSheet}
             error={sheetError}
@@ -2059,20 +2134,19 @@ export default function App() {
             onRefresh={handleRefreshSheet}
             onRequestUpgradeSheet={handleRequestUpgradeSheet}
             onRequestDeleteRecords={handleRequestDeleteRecords}
-            onSaveSerialProgram={async (serialNumber, programValue) => {
+            onSaveEntryProgram={async (assignment) => {
               if (!user) {
                 setNeedsAuth(true);
                 throw new Error("প্রোগ্রাম সেভ করতে আগে Google অ্যাকাউন্টে সাইন ইন করুন।");
               }
               try {
                 const { accessToken, sheetId } = await ensureSheetReady();
-                const res = await saveProgramForSerialInGreySheet(
+                const nextAssignments = await saveProgramAssignmentToSheet(
                   accessToken,
                   sheetId,
-                  serialNumber,
-                  programValue
+                  assignment
                 );
-                setSavedGreyRows(res.rows);
+                setProgramAssignments(nextAssignments);
               } catch (err) {
                 throw new Error(handleWorkspaceError(err));
               }

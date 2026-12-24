@@ -1,4 +1,8 @@
-import type { GreyEntryRow, GreyRegisterPage } from "../types/grey";
+import type {
+  GreyEntryRow,
+  GreyRegisterPage,
+  ProgramAssignment,
+} from "../types/grey";
 import {
   formatCleanSerial,
   parseFlexNumber,
@@ -6,6 +10,7 @@ import {
 } from "../utils/bengaliNumbers";
 import {
   createGreyId,
+  normalizeGreyConstruction,
   normalizeGreyDate,
   parseSerialList,
 } from "../utils/greyCalculations";
@@ -15,6 +20,7 @@ import {
 } from "./googleSheets";
 
 export const GREY_TAB = "গ্রে এন্ট্রি";
+export const PROGRAM_TAB = "প্রোগ্রাম";
 
 const GREY_HEADERS = [
   "তারিখ",
@@ -28,6 +34,16 @@ const GREY_HEADERS = [
   "প্রোগ্রাম (সিরিয়াল)",
   "সংরক্ষণের সময়",
   "এন্ট্রি আইডি",
+  "ছবি",
+];
+
+const PROGRAM_HEADERS = [
+  "এন্ট্রি কী",
+  "তারিখ",
+  "পার্টি",
+  "সিরিয়াল",
+  "প্রোগ্রাম (সিরিয়াল)",
+  "আপডেটের সময়",
 ];
 
 async function greyGoogleFetch(
@@ -73,9 +89,12 @@ async function greyGoogleFetch(
   return res;
 }
 
-export async function ensureGreyTabAndHeaders(
+async function ensureTabExistsWithHeaders(
   accessToken: string,
-  spreadsheetId: string
+  spreadsheetId: string,
+  tabName: string,
+  headers: string[],
+  colEndLetter: string
 ): Promise<void> {
   const metaRes = await greyGoogleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(sheetId,title)`,
@@ -89,7 +108,7 @@ export async function ensureGreyTabAndHeaders(
   };
 
   const exists = (meta.sheets || []).some(
-    (s) => s.properties?.title === GREY_TAB
+    (s) => s.properties?.title === tabName
   );
 
   if (!exists) {
@@ -103,7 +122,7 @@ export async function ensureGreyTabAndHeaders(
             {
               addSheet: {
                 properties: {
-                  title: GREY_TAB,
+                  title: tabName,
                   gridProperties: { frozenRowCount: 1 },
                 },
               },
@@ -113,31 +132,51 @@ export async function ensureGreyTabAndHeaders(
       }
     );
     if (!createTabRes.ok) {
-      throw new Error(`Google Sheet-এ "${GREY_TAB}" ট্যাব তৈরি করা যায়নি।`);
+      throw new Error(`Google Sheet-এ "${tabName}" ট্যাব তৈরি করা যায়নি।`);
     }
   }
 
   const headerCheck = await greyGoogleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GREY_TAB}!A1:K1`
+      `${tabName}!A1:${colEndLetter}1`
     )}`,
     accessToken
   );
   if (headerCheck.ok) {
     const data = (await headerCheck.json()) as { values?: string[][] };
-    if (!data.values || data.values.length === 0) {
+    const row1 = data.values?.[0] || [];
+    if (row1.length < headers.length) {
       await greyGoogleFetch(
         `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-          `${GREY_TAB}!A1:K1`
+          `${tabName}!A1:${colEndLetter}1`
         )}?valueInputOption=USER_ENTERED`,
         accessToken,
         {
           method: "PUT",
-          body: JSON.stringify({ values: [GREY_HEADERS] }),
+          body: JSON.stringify({ values: [headers] }),
         }
       );
     }
   }
+}
+
+export async function ensureGreyTabAndHeaders(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<void> {
+  await ensureTabExistsWithHeaders(
+    accessToken,
+    spreadsheetId,
+    GREY_TAB,
+    GREY_HEADERS,
+    "L"
+  );
+}
+
+function sanitizeSheetPhotoValue(url: string | undefined): string {
+  const val = (url || "").trim();
+  if (!val || val.startsWith("data:") || val.startsWith("blob:")) return "";
+  return val;
 }
 
 export async function appendGreyPageToSheet(
@@ -156,7 +195,7 @@ export async function appendGreyPageToSheet(
       normalizeGreyDate(r.date),
       parseSerialList(r.serialNumber).join(", ") || formatCleanSerial(r.serialNumber),
       r.partyName.trim(),
-      toEnglishDigits(r.construction || "").trim(),
+      normalizeGreyConstruction(r.construction),
       r.quality.trim(),
       toEnglishDigits(r.bahar || "").trim(),
       Number.isFinite(r.lotYards) ? r.lotYards : 0,
@@ -164,13 +203,14 @@ export async function appendGreyPageToSheet(
       parseSerialList(r.program).join(", "),
       savedAt,
       page.id,
+      sanitizeSheetPhotoValue(r.photoUrl),
     ]);
 
   if (rows.length === 0) return 0;
 
   const appendRes = await greyGoogleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GREY_TAB}!A:K`
+      `${GREY_TAB}!A:L`
     )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
     accessToken,
     {
@@ -195,7 +235,7 @@ export async function fetchGreyRowsFromSheet(
 
   const res = await greyGoogleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GREY_TAB}!A2:K`
+      `${GREY_TAB}!A2:L`
     )}`,
     accessToken
   );
@@ -219,7 +259,7 @@ export async function fetchGreyRowsFromSheet(
           parseSerialList(cells[1] || "").join(", ") ||
           formatCleanSerial(cells[1] || ""),
         partyName: (cells[2] || "").trim(),
-        construction: toEnglishDigits(cells[3] || "").trim(),
+        construction: normalizeGreyConstruction(cells[3] || ""),
         quality: (cells[4] || "").trim(),
         bahar: toEnglishDigits(cells[5] || "").trim(),
         lotYards: parseFlexNumber(cells[6] || "") ?? 0,
@@ -227,6 +267,7 @@ export async function fetchGreyRowsFromSheet(
         program: parseSerialList(cells[8] || "").join(", "),
         savedAt: cells[9] || "",
         entryId: cells[10] || "",
+        photoUrl: (cells[11] || "").trim() || undefined,
       };
     })
     .filter((r) => r.serialNumber || r.partyName || r.lotYards > 0);
@@ -241,7 +282,7 @@ export async function overwriteGreyRowsInSheet(
 
   await greyGoogleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GREY_TAB}!A2:K`
+      `${GREY_TAB}!A2:L`
     )}:clear`,
     accessToken,
     { method: "POST" }
@@ -256,7 +297,7 @@ export async function overwriteGreyRowsInSheet(
       normalizeGreyDate(r.date),
       parseSerialList(r.serialNumber).join(", ") || formatCleanSerial(r.serialNumber),
       r.partyName.trim(),
-      toEnglishDigits(r.construction || "").trim(),
+      normalizeGreyConstruction(r.construction),
       r.quality.trim(),
       toEnglishDigits(r.bahar || "").trim(),
       Number.isFinite(r.lotYards) ? r.lotYards : 0,
@@ -264,13 +305,14 @@ export async function overwriteGreyRowsInSheet(
       parseSerialList(r.program).join(", "),
       r.savedAt || nowIso,
       r.entryId || "manual",
+      sanitizeSheetPhotoValue(r.photoUrl),
     ]);
 
   if (matrix.length === 0) return 0;
 
   const res = await greyGoogleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GREY_TAB}!A2:K${matrix.length + 1}`
+      `${GREY_TAB}!A2:L${matrix.length + 1}`
     )}?valueInputOption=USER_ENTERED`,
     accessToken,
     {
@@ -287,44 +329,129 @@ export async function overwriteGreyRowsInSheet(
   return matrix.length;
 }
 
-export async function saveProgramForSerialInGreySheet(
+export async function updateGreyRowPhotoInSheet(
   accessToken: string,
   spreadsheetId: string,
-  serialNumber: string,
-  programValue: string
-): Promise<{ rows: GreyEntryRow[]; updatedCount: number }> {
-  const existingRows = await fetchGreyRowsFromSheet(accessToken, spreadsheetId);
-  const targetSerials = parseSerialList(serialNumber);
-  const cleanProgram = parseSerialList(programValue).join(", ");
-
-  if (targetSerials.length === 0) {
-    return { rows: existingRows, updatedCount: 0 };
-  }
-
-  const targetSet = new Set(targetSerials);
-  let updatedCount = 0;
-
-  const updatedRows = existingRows.map((row) => {
-    const rowSerials = parseSerialList(row.serialNumber);
-    const matchesTarget = rowSerials.some((s) => targetSet.has(s));
-    const previouslyLinked =
-      row.program &&
-      parseSerialList(row.program).some((p) => targetSet.has(p));
-
-    if (matchesTarget || (!cleanProgram && previouslyLinked)) {
-      updatedCount += 1;
-      return { ...row, program: cleanProgram };
+  rowIndex: number,
+  photoUrl: string
+): Promise<void> {
+  await ensureGreyTabAndHeaders(accessToken, spreadsheetId);
+  const res = await greyGoogleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${GREY_TAB}!L${rowIndex}`
+    )}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: "PUT",
+      body: JSON.stringify({
+        values: [[sanitizeSheetPhotoValue(photoUrl)]],
+      }),
     }
-    return row;
-  });
+  );
+  if (!res.ok) {
+    throw new Error("ছবির লিংক Google Sheet-এ সেভ করা যায়নি।");
+  }
+}
 
-  if (updatedCount === 0) {
-    throw new Error(
-      `গ্রে এন্ট্রি শিটে সিরিয়াল "${targetSerials.join(", ")}" খুঁজে পাওয়া যায়নি। আগে গ্রে এন্ট্রি থেকে এই সিরিয়ালের লট সেভ করুন।`
-    );
+export async function fetchProgramAssignmentsFromSheet(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<ProgramAssignment[]> {
+  await ensureTabExistsWithHeaders(
+    accessToken,
+    spreadsheetId,
+    PROGRAM_TAB,
+    PROGRAM_HEADERS,
+    "F"
+  );
+
+  const res = await greyGoogleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${PROGRAM_TAB}!A2:F`
+    )}`,
+    accessToken
+  );
+  if (!res.ok) {
+    return [];
   }
 
-  await overwriteGreyRowsInSheet(accessToken, spreadsheetId, updatedRows);
-  const refreshed = await fetchGreyRowsFromSheet(accessToken, spreadsheetId);
-  return { rows: refreshed, updatedCount };
+  const data = (await res.json()) as { values?: string[][] };
+  return (data.values || [])
+    .map((cells): ProgramAssignment => ({
+      entryKey: (cells[0] || "").trim(),
+      date: normalizeGreyDate(cells[1] || ""),
+      partyName: (cells[2] || "").trim(),
+      serialNumber: parseSerialList(cells[3] || "").join(", "),
+      programSerials: parseSerialList(cells[4] || "").join(", "),
+      updatedAt: (cells[5] || "").trim() || undefined,
+    }))
+    .filter((a) => a.entryKey.length > 0 && a.programSerials.length > 0);
+}
+
+export async function saveProgramAssignmentToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  assignment: ProgramAssignment
+): Promise<ProgramAssignment[]> {
+  await ensureTabExistsWithHeaders(
+    accessToken,
+    spreadsheetId,
+    PROGRAM_TAB,
+    PROGRAM_HEADERS,
+    "F"
+  );
+
+  const existing = await fetchProgramAssignmentsFromSheet(accessToken, spreadsheetId);
+  const cleanProgram = parseSerialList(assignment.programSerials).join(", ");
+  const cleanSerial = parseSerialList(assignment.serialNumber).join(", ");
+  const nowIso = new Date().toISOString();
+
+  const filtered = existing.filter((item) => item.entryKey !== assignment.entryKey);
+  const nextList: ProgramAssignment[] = cleanProgram
+    ? [
+        ...filtered,
+        {
+          entryKey: assignment.entryKey,
+          date: normalizeGreyDate(assignment.date),
+          partyName: assignment.partyName.trim(),
+          serialNumber: cleanSerial,
+          programSerials: cleanProgram,
+          updatedAt: nowIso,
+        },
+      ]
+    : filtered;
+
+  await greyGoogleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+      `${PROGRAM_TAB}!A2:F`
+    )}:clear`,
+    accessToken,
+    { method: "POST" }
+  );
+
+  if (nextList.length > 0) {
+    const matrix = nextList.map((a) => [
+      a.entryKey,
+      a.date,
+      a.partyName,
+      a.serialNumber,
+      a.programSerials,
+      a.updatedAt || nowIso,
+    ]);
+    const putRes = await greyGoogleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+        `${PROGRAM_TAB}!A2:F${matrix.length + 1}`
+      )}?valueInputOption=USER_ENTERED`,
+      accessToken,
+      {
+        method: "PUT",
+        body: JSON.stringify({ values: matrix }),
+      }
+    );
+    if (!putRes.ok) {
+      throw new Error("প্রোগ্রাম তথ্য Google Sheet-এ সেভ করা যায়নি।");
+    }
+  }
+
+  return nextList;
 }

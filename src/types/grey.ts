@@ -10,6 +10,7 @@ export interface GreyEntryRow {
   lotYards: number;
   greyParty: string;
   program: string;
+  photoUrl?: string;
   savedAt?: string;
   entryId?: string;
 }
@@ -34,4 +35,13 @@ export interface AnalyzedGreyResponse {
     lotYards?: number;
     greyParty?: string;
   }>;
+}
+
+export interface ProgramAssignment {
+  entryKey: string;
+  date: string;
+  partyName: string;
+  serialNumber: string;
+  programSerials: string;
+  updatedAt?: string;
 }

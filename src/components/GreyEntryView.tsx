@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  Image as ImageIcon,
   Loader2,
   Plus,
   RefreshCw,
@@ -34,9 +35,12 @@ import {
   normalizeGreyConstruction,
   normalizeGreyDate,
   parseSerialList,
+  type GreyPhotoItem,
 } from "../utils/greyCalculations";
+import { GreyImageModal } from "./GreyImageModal";
 
 interface GreyEntryViewProps {
+  accessToken: string | null;
   spreadsheetUrl: string | null;
   savedGreyRows: GreyEntryRow[];
   draftPage: GreyRegisterPage | null;
@@ -46,6 +50,11 @@ interface GreyEntryViewProps {
   onUpdateDraftPage: (page: GreyRegisterPage | null) => void;
   onSaveDraftToSheet: (page: GreyRegisterPage) => Promise<void>;
   onSaveEditedSheetRows: (rows: GreyEntryRow[]) => Promise<void>;
+  onUploadRowPhoto: (
+    row: GreyEntryRow,
+    file: File,
+    mode: "draft" | "sheet"
+  ) => Promise<string>;
   onRefreshGreySheet: () => Promise<void>;
   onClearMessages: () => void;
 }
@@ -89,6 +98,7 @@ async function compressGreyImage(file: File): Promise<string> {
 }
 
 export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
+  accessToken,
   spreadsheetUrl,
   savedGreyRows,
   draftPage,
@@ -98,6 +108,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
   onUpdateDraftPage,
   onSaveDraftToSheet,
   onSaveEditedSheetRows,
+  onUploadRowPhoto,
   onRefreshGreySheet,
   onClearMessages,
 }) => {
@@ -107,10 +118,17 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [showPhoto, setShowPhoto] = useState(true);
 
+  // Main register scan upload modal
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [isScanningGrey, setIsScanningGrey] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  // Per-row program photo upload & preview state
+  const [photoTargetRow, setPhotoTargetRow] = useState<GreyEntryRow | null>(null);
+  const [isUploadingRowPhoto, setIsUploadingRowPhoto] = useState(false);
+  const [rowPhotoError, setRowPhotoError] = useState<string | null>(null);
+  const [viewerRow, setViewerRow] = useState<GreyEntryRow | null>(null);
 
   const [editableSheetRows, setEditableSheetRows] = useState<GreyEntryRow[] | null>(
     null
@@ -123,6 +141,8 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+  const rowPhotoFileRef = useRef<HTMLInputElement>(null);
+  const rowPhotoCameraRef = useRef<HTMLInputElement>(null);
 
   const currentSheetRows = editableSheetRows ?? savedGreyRows;
   const activeRows =
@@ -193,6 +213,36 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
       );
     } finally {
       setIsScanningGrey(false);
+    }
+  };
+
+  const handleRowPhotoSelected = async (file: File) => {
+    if (!photoTargetRow || !file.type.startsWith("image/")) return;
+    setIsUploadingRowPhoto(true);
+    setRowPhotoError(null);
+    try {
+      const uploadedUrl = await onUploadRowPhoto(photoTargetRow, file, subTab);
+      if (subTab === "draft" && draftPage) {
+        onUpdateDraftPage({
+          ...draftPage,
+          rows: draftPage.rows.map((r) =>
+            r.id === photoTargetRow.id ? { ...r, photoUrl: uploadedUrl } : r
+          ),
+        });
+      } else if (editableSheetRows) {
+        setEditableSheetRows((prev) =>
+          (prev ?? savedGreyRows).map((r) =>
+            r.id === photoTargetRow.id ? { ...r, photoUrl: uploadedUrl } : r
+          )
+        );
+      }
+      setPhotoTargetRow(null);
+    } catch (err: unknown) {
+      setRowPhotoError(
+        err instanceof Error ? err.message : "ছবি আপলোড করা যায়নি।"
+      );
+    } finally {
+      setIsUploadingRowPhoto(false);
     }
   };
 
@@ -326,17 +376,27 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
   };
 
   const hasUnsavedSheetEdits = editableSheetRows !== null;
+  const viewerPhotos: GreyPhotoItem[] = viewerRow?.photoUrl
+    ? [
+        {
+          serialNumber: viewerRow.serialNumber,
+          greyParty: viewerRow.greyParty,
+          partyName: viewerRow.partyName,
+          photoUrl: viewerRow.photoUrl,
+        },
+      ]
+    : [];
 
   return (
     <div className="space-y-3.5">
-      {/* Compact Header */}
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
         <div>
           <h1 className="text-lg sm:text-xl font-bold text-slate-900 font-display">
-            গ্রে এন্ট্রি
+            গ্রে এন্ট্রি শিট
           </h1>
           <p className="text-xs text-slate-500">
-            গ্রে খাতার ছবি স্ক্যান করে এডিট ও Google Sheet-এ সেভ করুন (বাকি/হিসাব ফলাফল গুগল শিট সার্চে দেখবে)।
+            শিট আকারে বাম-ডান স্ক্রল করে সব ঘর এডিট করুন এবং শেষ কলামে প্রোগ্রামের ছবি যোগ ও দেখুন।
           </p>
         </div>
 
@@ -417,7 +477,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
         </div>
       )}
 
-      {/* Compact 2-Column KPI Strip */}
+      {/* Compact KPI Strip */}
       <div className="bg-slate-200 border border-slate-200 rounded-xl overflow-hidden grid grid-cols-2 gap-px">
         <div className="bg-white px-3.5 py-2.5 sm:px-4 sm:py-3 min-w-0">
           <p className="text-[11px] font-medium text-slate-500">মোট গ্রে লট</p>
@@ -435,7 +495,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
         </div>
       </div>
 
-      {/* Compact Mode + Search + Action Toolbar */}
+      {/* Mode + Search + Action Toolbar */}
       <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -554,13 +614,13 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="তারিখ, সিরিয়াল (706), পার্টি বা গ্রে ঘর খুঁজুন..."
+            placeholder="তারিখ, সিরিয়াল (720), পার্টি বা গ্রে ঘর খুঁজুন..."
             className="w-full min-h-[40px] sm:min-h-0 pl-9 pr-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600"
           />
         </div>
       </div>
 
-      {/* Collapsible Photo Preview */}
+      {/* Collapsible Scanned Page Preview */}
       {subTab === "draft" && draftPage?.imageUrl && showPhoto && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
@@ -585,13 +645,13 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
         </div>
       )}
 
-      {/* Loading / Empty / Data List */}
+      {/* Unified Spreadsheet-Style Horizontal-Scrollable Grid (Mobile + Desktop) */}
       {isLoadingGreySheet && subTab === "sheet" ? (
         <div className="space-y-2">
           {[1, 2, 3].map((k) => (
             <div
               key={k}
-              className="h-14 bg-white border border-slate-200 rounded-xl animate-pulse"
+              className="h-12 bg-white border border-slate-200 rounded-xl animate-pulse"
             />
           ))}
         </div>
@@ -610,288 +670,215 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
           </p>
         </div>
       ) : (
-        <>
-          {/* MOBILE VIEW: Clean, Compact 100%-Editable Cards */}
-          <div className="md:hidden space-y-2.5">
-            {filteredRows.map((row, idx) => (
-              <article
-                key={row.id}
-                className="bg-white border border-slate-200 rounded-xl p-3 space-y-2"
-              >
-                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-[11px] font-mono text-slate-400">
-                      #{idx + 1}
-                    </span>
-                    <input
-                      type="text"
-                      value={row.date}
-                      aria-label="তারিখ"
-                      placeholder="30-11-26"
-                      onChange={(e) =>
-                        updateRowField(row.id, "date", e.target.value)
-                      }
-                      className="w-24 text-xs font-mono font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded px-2 py-1 focus:outline-none focus:border-teal-600"
-                    />
-                    <input
-                      type="text"
-                      value={row.serialNumber}
-                      aria-label="সিরিয়াল"
-                      placeholder="সিরিয়াল"
-                      onChange={(e) =>
-                        updateRowField(row.id, "serialNumber", e.target.value)
-                      }
-                      className="w-20 text-xs font-mono font-bold text-teal-900 bg-teal-50/60 border border-teal-200 rounded px-2 py-1 focus:outline-none focus:border-teal-600"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteRow(row.id)}
-                    aria-label="সারি মুছুন"
-                    className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg shrink-0 cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-12 gap-2">
-                  <label className="col-span-7 block">
-                    <span className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                      পার্টি
-                    </span>
-                    <input
-                      type="text"
-                      value={row.partyName}
-                      placeholder="পার্টির নাম"
-                      onChange={(e) =>
-                        updateRowField(row.id, "partyName", e.target.value)
-                      }
-                      className="w-full min-h-[36px] text-xs font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 focus:bg-white focus:outline-none focus:border-teal-600"
-                    />
-                  </label>
-
-                  <label className="col-span-5 block">
-                    <span className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                      লট (গজ)
-                    </span>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={row.lotYards ? String(row.lotYards) : ""}
-                      placeholder="0"
-                      onChange={(e) =>
-                        updateRowField(row.id, "lotYards", e.target.value)
-                      }
-                      className="w-full min-h-[36px] text-right text-xs font-mono font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 focus:bg-white focus:outline-none focus:border-teal-600"
-                    />
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <label className="block">
-                    <span className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                      কনস্ট্রাকশন
-                    </span>
-                    <input
-                      type="text"
-                      value={row.construction}
-                      placeholder="50×50"
-                      onChange={(e) =>
-                        updateRowField(row.id, "construction", e.target.value)
-                      }
-                      className="w-full min-h-[34px] text-xs font-mono text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 focus:bg-white focus:outline-none focus:border-teal-600"
-                    />
-                  </label>
-
-                  <label className="block">
-                    <span className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                      কোয়ালিটি
-                    </span>
-                    <input
-                      type="text"
-                      value={row.quality}
-                      placeholder="—"
-                      onChange={(e) =>
-                        updateRowField(row.id, "quality", e.target.value)
-                      }
-                      className="w-full min-h-[34px] text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 focus:bg-white focus:outline-none focus:border-teal-600"
-                    />
-                  </label>
-
-                  <label className="block">
-                    <span className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                      বহর
-                    </span>
-                    <input
-                      type="text"
-                      value={row.bahar}
-                      placeholder="—"
-                      onChange={(e) =>
-                        updateRowField(row.id, "bahar", e.target.value)
-                      }
-                      className="w-full min-h-[34px] text-xs font-mono text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 focus:bg-white focus:outline-none focus:border-teal-600"
-                    />
-                  </label>
-                </div>
-
-                <label className="block">
-                  <span className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                    গ্রে ঘর
-                  </span>
-                  <input
-                    type="text"
-                    value={row.greyParty}
-                    placeholder="গ্রে মিল/ট্রেডার্স"
-                    onChange={(e) =>
-                      updateRowField(row.id, "greyParty", e.target.value)
-                    }
-                    className="w-full min-h-[34px] text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 focus:bg-white focus:outline-none focus:border-teal-600"
-                  />
-                </label>
-              </article>
-            ))}
+        <div className="bg-white border border-slate-300 rounded-xl overflow-hidden shadow-xs">
+          <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
+            <span>ডান-বাম স্ক্রল করে পুরো শিট দেখুন ও এডিট করুন</span>
+            <span className="font-mono">{filteredRows.length} সারি</span>
           </div>
 
-          {/* DESKTOP VIEW: Clean Compact 8-Column Editable Table */}
-          <div className="hidden md:block bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[820px] text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-600">
-                    <th className="py-2 pl-3 pr-1.5 text-left whitespace-nowrap">তারিখ</th>
-                    <th className="py-2 px-1.5 text-left whitespace-nowrap">সিরিয়াল</th>
-                    <th className="py-2 px-1.5 text-left whitespace-nowrap">পার্টি</th>
-                    <th className="py-2 px-1.5 text-left whitespace-nowrap">কনস্ট্রাকশন</th>
-                    <th className="py-2 px-1.5 text-left whitespace-nowrap">কোয়ালিটি</th>
-                    <th className="py-2 px-1.5 text-left whitespace-nowrap">বহর</th>
-                    <th className="py-2 px-1.5 text-right whitespace-nowrap">লট (গজ)</th>
-                    <th className="py-2 px-1.5 text-left whitespace-nowrap">গ্রে ঘর</th>
-                    <th className="py-2 pl-1 pr-3 w-9 text-right">
-                      <span className="sr-only">মুছুন</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredRows.map((row) => (
-                    <tr key={row.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-1.5 pl-3 pr-1">
-                        <input
-                          type="text"
-                          value={row.date}
-                          aria-label="তারিখ"
-                          placeholder="30-11-26"
-                          onChange={(e) =>
-                            updateRowField(row.id, "date", e.target.value)
-                          }
-                          className="w-24 font-mono tabular-nums text-slate-800 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
-                        />
-                      </td>
-                      <td className="py-1.5 px-1">
-                        <input
-                          type="text"
-                          value={row.serialNumber}
-                          aria-label="সিরিয়াল"
-                          placeholder="706"
-                          onChange={(e) =>
-                            updateRowField(row.id, "serialNumber", e.target.value)
-                          }
-                          className="w-20 font-mono font-semibold tabular-nums text-slate-900 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
-                        />
-                      </td>
-                      <td className="py-1.5 px-1">
-                        <input
-                          type="text"
-                          value={row.partyName}
-                          aria-label="পার্টি"
-                          placeholder="পার্টি"
-                          onChange={(e) =>
-                            updateRowField(row.id, "partyName", e.target.value)
-                          }
-                          className="w-36 font-medium text-slate-900 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
-                        />
-                      </td>
-                      <td className="py-1.5 px-1">
-                        <input
-                          type="text"
-                          value={row.construction}
-                          aria-label="কনস্ট্রাকশন"
-                          placeholder="50×50"
-                          onChange={(e) =>
-                            updateRowField(row.id, "construction", e.target.value)
-                          }
-                          className="w-20 font-mono text-slate-700 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
-                        />
-                      </td>
-                      <td className="py-1.5 px-1">
-                        <input
-                          type="text"
-                          value={row.quality}
-                          aria-label="কোয়ালিটি"
-                          placeholder="—"
-                          onChange={(e) =>
-                            updateRowField(row.id, "quality", e.target.value)
-                          }
-                          className="w-24 text-slate-700 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
-                        />
-                      </td>
-                      <td className="py-1.5 px-1">
-                        <input
-                          type="text"
-                          value={row.bahar}
-                          aria-label="বহর"
-                          placeholder="—"
-                          onChange={(e) =>
-                            updateRowField(row.id, "bahar", e.target.value)
-                          }
-                          className="w-16 font-mono tabular-nums text-slate-700 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
-                        />
-                      </td>
-                      <td className="py-1.5 px-1 text-right">
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          value={row.lotYards ? String(row.lotYards) : ""}
-                          aria-label="লট গজ"
-                          placeholder="0"
-                          onChange={(e) =>
-                            updateRowField(row.id, "lotYards", e.target.value)
-                          }
-                          className="w-24 text-right font-mono font-semibold tabular-nums text-slate-900 bg-slate-50 border border-slate-200/80 focus:border-teal-600 focus:bg-white rounded px-2 py-1 focus:outline-none"
-                        />
-                      </td>
-                      <td className="py-1.5 px-1">
-                        <input
-                          type="text"
-                          value={row.greyParty}
-                          aria-label="গ্রে ঘর"
-                          placeholder="গ্রে ঘর"
-                          onChange={(e) =>
-                            updateRowField(row.id, "greyParty", e.target.value)
-                          }
-                          className="w-36 text-slate-800 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
-                        />
-                      </td>
-                      <td className="py-1.5 pl-1 pr-3 text-right">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[960px] text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-100 text-[11px] font-semibold text-slate-700 border-b border-slate-300">
+                  <th className="py-2 px-2 text-center border-r border-slate-200 w-9 sticky left-0 z-10 bg-slate-100">
+                    #
+                  </th>
+                  <th className="py-2 px-2 text-left border-r border-slate-200 whitespace-nowrap">
+                    তারিখ
+                  </th>
+                  <th className="py-2 px-2 text-left border-r border-slate-200 whitespace-nowrap">
+                    সিরিয়াল
+                  </th>
+                  <th className="py-2 px-2 text-left border-r border-slate-200 whitespace-nowrap">
+                    পার্টি
+                  </th>
+                  <th className="py-2 px-2 text-left border-r border-slate-200 whitespace-nowrap">
+                    কনস্ট্রাকশন
+                  </th>
+                  <th className="py-2 px-2 text-left border-r border-slate-200 whitespace-nowrap">
+                    কোয়ালিটি
+                  </th>
+                  <th className="py-2 px-2 text-left border-r border-slate-200 whitespace-nowrap">
+                    বহর
+                  </th>
+                  <th className="py-2 px-2 text-right border-r border-slate-200 whitespace-nowrap">
+                    লট (গজ)
+                  </th>
+                  <th className="py-2 px-2 text-left border-r border-slate-200 whitespace-nowrap">
+                    গ্রে ঘর
+                  </th>
+                  <th className="py-2 px-2 text-center border-r border-slate-200 whitespace-nowrap">
+                    প্রোগ্রাম ছবি
+                  </th>
+                  <th className="py-2 px-1.5 w-9 text-center">
+                    <span className="sr-only">মুছুন</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {filteredRows.map((row, idx) => (
+                  <tr
+                    key={row.id}
+                    className="hover:bg-teal-50/30 transition-colors bg-white"
+                  >
+                    <td className="py-1 px-2 text-center font-mono text-[11px] text-slate-400 border-r border-slate-200 sticky left-0 z-10 bg-slate-50">
+                      {idx + 1}
+                    </td>
+                    <td className="p-0.5 border-r border-slate-200">
+                      <input
+                        type="text"
+                        value={row.date}
+                        aria-label="তারিখ"
+                        placeholder="30-11-26"
+                        onChange={(e) =>
+                          updateRowField(row.id, "date", e.target.value)
+                        }
+                        className="w-24 min-h-[34px] font-mono tabular-nums text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                      />
+                    </td>
+                    <td className="p-0.5 border-r border-slate-200">
+                      <input
+                        type="text"
+                        value={row.serialNumber}
+                        aria-label="সিরিয়াল"
+                        placeholder="720"
+                        onChange={(e) =>
+                          updateRowField(row.id, "serialNumber", e.target.value)
+                        }
+                        className="w-20 min-h-[34px] font-mono font-bold tabular-nums text-teal-950 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                      />
+                    </td>
+                    <td className="p-0.5 border-r border-slate-200">
+                      <input
+                        type="text"
+                        value={row.partyName}
+                        aria-label="পার্টি"
+                        placeholder="পার্টি"
+                        onChange={(e) =>
+                          updateRowField(row.id, "partyName", e.target.value)
+                        }
+                        className="w-36 min-h-[34px] font-medium text-slate-900 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                      />
+                    </td>
+                    <td className="p-0.5 border-r border-slate-200">
+                      <input
+                        type="text"
+                        value={row.construction}
+                        aria-label="কনস্ট্রাকশন"
+                        placeholder="50×50"
+                        onChange={(e) =>
+                          updateRowField(row.id, "construction", e.target.value)
+                        }
+                        className="w-20 min-h-[34px] font-mono text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                      />
+                    </td>
+                    <td className="p-0.5 border-r border-slate-200">
+                      <input
+                        type="text"
+                        value={row.quality}
+                        aria-label="কোয়ালিটি"
+                        placeholder="—"
+                        onChange={(e) =>
+                          updateRowField(row.id, "quality", e.target.value)
+                        }
+                        className="w-24 min-h-[34px] text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                      />
+                    </td>
+                    <td className="p-0.5 border-r border-slate-200">
+                      <input
+                        type="text"
+                        value={row.bahar}
+                        aria-label="বহর"
+                        placeholder="—"
+                        onChange={(e) =>
+                          updateRowField(row.id, "bahar", e.target.value)
+                        }
+                        className="w-16 min-h-[34px] font-mono tabular-nums text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                      />
+                    </td>
+                    <td className="p-0.5 border-r border-slate-200">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={row.lotYards ? String(row.lotYards) : ""}
+                        aria-label="লট গজ"
+                        placeholder="0"
+                        onChange={(e) =>
+                          updateRowField(row.id, "lotYards", e.target.value)
+                        }
+                        className="w-24 min-h-[34px] text-right font-mono font-bold tabular-nums text-slate-900 bg-slate-50/70 focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                      />
+                    </td>
+                    <td className="p-0.5 border-r border-slate-200">
+                      <input
+                        type="text"
+                        value={row.greyParty}
+                        aria-label="গ্রে ঘর"
+                        placeholder="গ্রে ঘর"
+                        onChange={(e) =>
+                          updateRowField(row.id, "greyParty", e.target.value)
+                        }
+                        className="w-36 min-h-[34px] text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                      />
+                    </td>
+                    <td className="py-1 px-2 border-r border-slate-200 text-center whitespace-nowrap">
+                      {row.photoUrl ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setViewerRow(row)}
+                            className="min-h-[30px] inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md cursor-pointer"
+                          >
+                            <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>ছবি দেখুন</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRowPhotoError(null);
+                              setPhotoTargetRow(row);
+                            }}
+                            title="ছবি বদলান"
+                            aria-label="ছবি বদলান"
+                            className="min-h-[30px] min-w-[28px] inline-flex items-center justify-center text-slate-500 hover:text-teal-800 hover:bg-slate-100 rounded-md cursor-pointer"
+                          >
+                            <Upload className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        </div>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => handleDeleteRow(row.id)}
-                          title="সারি মুছুন"
-                          aria-label="সারি মুছুন"
-                          className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                          onClick={() => {
+                            setRowPhotoError(null);
+                            setPhotoTargetRow(row);
+                          }}
+                          className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-900 border border-slate-200 hover:border-teal-200 rounded-md cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>+ ছবি</span>
                         </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                      )}
+                    </td>
+                    <td className="py-1 px-1.5 text-center">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteRow(row.id)}
+                        title="সারি মুছুন"
+                        aria-label="সারি মুছুন"
+                        className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        </>
+        </div>
       )}
 
-      {/* Dedicated Grey Upload Modal */}
+      {/* Dedicated Grey Register Scan Upload Modal */}
       {uploadModalOpen && (
         <div
           role="dialog"
@@ -1016,7 +1003,116 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
         </div>
       )}
 
-      {/* Confirmation Modal */}
+      {/* Per-Row Program Photo Upload Modal */}
+      {photoTargetRow && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="row-photo-upload-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h2
+                  id="row-photo-upload-title"
+                  className="text-base font-bold text-slate-900 font-display"
+                >
+                  প্রোগ্রামের ছবি যোগ করুন
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  সিরিয়াল:{" "}
+                  <span className="font-mono font-semibold text-slate-700">
+                    {photoTargetRow.serialNumber || "—"}
+                  </span>
+                  {photoTargetRow.partyName ? ` · ${photoTargetRow.partyName}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isUploadingRowPhoto && setPhotoTargetRow(null)}
+                disabled={isUploadingRowPhoto}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {rowPhotoError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 flex items-start gap-2 text-xs text-red-800">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                  <span>{rowPhotoError}</span>
+                </div>
+              )}
+
+              {isUploadingRowPhoto ? (
+                <div className="py-10 flex flex-col items-center gap-3 text-center">
+                  <Loader2 className="w-7 h-7 text-teal-700 animate-spin" />
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">
+                      ছবি আপলোড ও সেভ হচ্ছে...
+                    </p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Google Drive ও শিটে যুক্ত করা হচ্ছে
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    এই সিরিয়ালের প্রোগ্রাম/ডিজাইনের ছবি আপলোড করুন। পরবর্তীতে গ্রে এন্ট্রির শেষ কলাম ও গুগল শিট সার্চ থেকে সরাসরি এই ছবিটি দেখতে পারবেন।
+                  </p>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => rowPhotoFileRef.current?.click()}
+                      className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+                    >
+                      <Upload className="w-4 h-4" />
+                      <span>গ্যালারি থেকে নিন</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => rowPhotoCameraRef.current?.click()}
+                      className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>ক্যামেরা দিয়ে তুলুন</span>
+                    </button>
+                  </div>
+                </>
+              )}
+
+              <input
+                ref={rowPhotoFileRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleRowPhotoSelected(f);
+                  e.target.value = "";
+                }}
+              />
+              <input
+                ref={rowPhotoCameraRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleRowPhotoSelected(f);
+                  e.target.value = "";
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Save Confirmation Modal */}
       {confirmSaveModal && (
         <div
           role="dialog"
@@ -1083,6 +1179,25 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Instant Photo Lightbox Viewer */}
+      <GreyImageModal
+        isOpen={Boolean(viewerRow)}
+        title="গ্রে এন্ট্রি — প্রোগ্রামের ছবি"
+        photos={viewerPhotos}
+        accessToken={accessToken}
+        onClose={() => setViewerRow(null)}
+        onRequestChangePhoto={
+          viewerRow
+            ? () => {
+                const target = viewerRow;
+                setViewerRow(null);
+                setRowPhotoError(null);
+                setPhotoTargetRow(target);
+              }
+            : undefined
+        }
+      />
     </div>
   );
 };
