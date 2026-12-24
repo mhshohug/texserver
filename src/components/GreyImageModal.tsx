@@ -149,7 +149,7 @@ export const GreyImageModal: React.FC<GreyImageModalProps> = ({
           <div className="px-4 py-2 border-b border-slate-200 bg-white flex flex-wrap gap-1.5">
             {photos.map((ph, idx) => (
               <button
-                key={`${ph.serialNumber}-${idx}`}
+                key={`${ph.serialNumber}-${ph.label || idx}-${idx}`}
                 type="button"
                 onClick={() => setActiveIndex(idx)}
                 className={`px-2.5 py-1 text-xs font-medium rounded-md border cursor-pointer transition-colors ${
@@ -158,7 +158,8 @@ export const GreyImageModal: React.FC<GreyImageModalProps> = ({
                     : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
                 }`}
               >
-                সিরিয়াল {ph.serialNumber || idx + 1}
+                {ph.label ? `${ph.label} · ` : "সিরিয়াল "}
+                {ph.serialNumber || idx + 1}
               </button>
             ))}
           </div>

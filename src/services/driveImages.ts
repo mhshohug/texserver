@@ -178,6 +178,15 @@ export async function resolvePhotoPreviewUrl(
   if (res.status === 401) {
     throw new UnauthorizedWorkspaceError();
   }
+  if (res.status === 403) {
+    const errText = await res.text().catch(() => "");
+    if (
+      errText.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT") ||
+      errText.includes("insufficientPermissions")
+    ) {
+      throw new InsufficientScopeError();
+    }
+  }
   if (!res.ok) {
     throw new Error("Google Drive থেকে ছবি লোড করা যায়নি।");
   }

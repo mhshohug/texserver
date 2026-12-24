@@ -11,6 +11,7 @@ export interface GreyEntryRow {
   greyParty: string;
   program: string;
   photoUrl?: string;
+  sheetImageUrl?: string;
   savedAt?: string;
   entryId?: string;
 }

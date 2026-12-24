@@ -378,16 +378,28 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
   };
 
   const hasUnsavedSheetEdits = editableSheetRows !== null;
-  const viewerPhotos: GreyPhotoItem[] = viewerRow?.photoUrl
-    ? [
-        {
-          serialNumber: viewerRow.serialNumber,
-          greyParty: viewerRow.greyParty,
-          partyName: viewerRow.partyName,
-          photoUrl: viewerRow.photoUrl,
-        },
-      ]
-    : [];
+  const viewerPhotos: GreyPhotoItem[] = [];
+  if (viewerRow?.photoUrl) {
+    viewerPhotos.push({
+      serialNumber: viewerRow.serialNumber,
+      greyParty: viewerRow.greyParty,
+      partyName: viewerRow.partyName,
+      photoUrl: viewerRow.photoUrl,
+      label: "প্রোগ্রাম ছবি",
+    });
+  }
+  if (
+    viewerRow?.sheetImageUrl &&
+    viewerRow.sheetImageUrl !== viewerRow.photoUrl
+  ) {
+    viewerPhotos.push({
+      serialNumber: viewerRow.serialNumber,
+      greyParty: viewerRow.greyParty,
+      partyName: viewerRow.partyName,
+      photoUrl: viewerRow.sheetImageUrl,
+      label: "গ্রে খাতার ছবি",
+    });
+  }
 
   return (
     <div className="w-full min-w-0 space-y-3.5">
@@ -402,7 +414,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
           </p>
         </div>
 
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => {
@@ -410,7 +422,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
               setPreviewUrl(null);
               setUploadModalOpen(true);
             }}
-            className="col-span-2 sm:col-span-1 min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            className="col-span-2 sm:col-span-1 min-w-0 min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap cursor-pointer"
           >
             <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>গ্রে ছবি আপলোড</span>
@@ -423,13 +435,13 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
               await onRefreshGreySheet();
             }}
             disabled={isLoadingGreySheet}
-            className="min-h-[40px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+            className="min-w-0 min-h-[40px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
             <RefreshCw
-              className={`w-3.5 h-3.5 ${isLoadingGreySheet ? "animate-spin" : ""}`}
+              className={`w-3.5 h-3.5 shrink-0 ${isLoadingGreySheet ? "animate-spin" : ""}`}
               aria-hidden="true"
             />
-            <span>রিফ্রেশ</span>
+            <span className="truncate">রিফ্রেশ</span>
           </button>
 
           {spreadsheetUrl && (
@@ -437,10 +449,10 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
               href={spreadsheetUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[40px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap"
+              className="min-w-0 min-h-[40px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap"
             >
-              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Google Sheet</span>
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">Google Sheet</span>
             </a>
           )}
         </div>
@@ -555,20 +567,20 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
             <button
               type="button"
               onClick={handleAddEmptyRow}
-              className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg whitespace-nowrap cursor-pointer"
+              className="min-w-0 min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-1.5 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg whitespace-nowrap cursor-pointer overflow-hidden"
             >
               <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>সারি যোগ</span>
+              <span className="truncate">সারি যোগ</span>
             </button>
 
             <button
               type="button"
               onClick={handleDownloadCsv}
               disabled={activeRows.length === 0}
-              className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40"
+              className="min-w-0 min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-1.5 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40 overflow-hidden"
             >
               <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>CSV</span>
+              <span className="truncate">CSV</span>
             </button>
 
             {subTab === "draft" ? (
@@ -583,10 +595,10 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                   }
                 }}
                 disabled={!draftPage || draftPage.rows.length === 0}
-                className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40"
+                className="min-w-0 min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-1.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40 overflow-hidden"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>শিটে সেভ</span>
+                <span className="truncate">শিটে সেভ</span>
               </button>
             ) : (
               <button
@@ -598,10 +610,10 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                   })
                 }
                 disabled={!hasUnsavedSheetEdits}
-                className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40"
+                className="min-w-0 min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-1.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40 overflow-hidden"
               >
                 <Save className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>সেভ করুন</span>
+                <span className="truncate">সেভ করুন</span>
               </button>
             )}
           </div>
@@ -673,16 +685,16 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
         </div>
       ) : (
         <div className="w-full min-w-0 bg-white border border-slate-300 rounded-xl overflow-hidden shadow-xs">
-          <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-            <span className="truncate">ডান-বাম স্ক্রল করে পুরো শিট দেখুন ও এডিট করুন</span>
-            <span className="font-mono shrink-0">{filteredRows.length} সারি</span>
+          <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+            <span className="truncate font-medium">← শিট ডান-বাম স্ক্রল করে সব ঘর দেখুন →</span>
+            <span className="font-mono shrink-0 text-slate-500">{filteredRows.length} সারি</span>
           </div>
 
           <div className="w-full max-w-full overflow-x-auto overscroll-x-contain touch-pan-x">
-            <table className="w-full min-w-[960px] text-xs border-collapse">
+            <table className="w-full min-w-[1040px] text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-100 text-[11px] font-semibold text-slate-700 border-b border-slate-300">
-                  <th className="py-2 px-2 text-center border-r border-slate-200 w-9 sticky left-0 z-10 bg-slate-100">
+                  <th className="py-2 px-2 text-center border-r border-slate-200 w-9 sticky left-0 z-10 bg-slate-100 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]">
                     #
                   </th>
                   <th className="py-2 px-2 text-left border-r border-slate-200 whitespace-nowrap">
@@ -723,7 +735,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                     key={row.id}
                     className="hover:bg-teal-50/30 transition-colors bg-white"
                   >
-                    <td className="py-1 px-2 text-center font-mono text-[11px] text-slate-400 border-r border-slate-200 sticky left-0 z-10 bg-slate-50">
+                    <td className="py-1 px-2 text-center font-mono text-[11px] text-slate-400 border-r border-slate-200 sticky left-0 z-10 bg-slate-50 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]">
                       {idx + 1}
                     </td>
                     <td className="p-0.5 border-r border-slate-200">
@@ -735,7 +747,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "date", e.target.value)
                         }
-                        className="w-24 min-h-[34px] font-mono tabular-nums text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                        className="w-28 sm:w-24 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs font-mono tabular-nums text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
                     <td className="p-0.5 border-r border-slate-200">
@@ -747,7 +759,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "serialNumber", e.target.value)
                         }
-                        className="w-20 min-h-[34px] font-mono font-bold tabular-nums text-teal-950 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                        className="w-24 sm:w-20 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs font-mono font-bold tabular-nums text-teal-950 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
                     <td className="p-0.5 border-r border-slate-200">
@@ -759,7 +771,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "partyName", e.target.value)
                         }
-                        className="w-36 min-h-[34px] font-medium text-slate-900 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                        className="w-40 sm:w-36 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs font-medium text-slate-900 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
                     <td className="p-0.5 border-r border-slate-200">
@@ -771,7 +783,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "construction", e.target.value)
                         }
-                        className="w-20 min-h-[34px] font-mono text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                        className="w-24 sm:w-20 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs font-mono text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
                     <td className="p-0.5 border-r border-slate-200">
@@ -783,7 +795,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "quality", e.target.value)
                         }
-                        className="w-24 min-h-[34px] text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                        className="w-28 sm:w-24 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
                     <td className="p-0.5 border-r border-slate-200">
@@ -795,7 +807,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "bahar", e.target.value)
                         }
-                        className="w-16 min-h-[34px] font-mono tabular-nums text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                        className="w-20 sm:w-16 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs font-mono tabular-nums text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
                     <td className="p-0.5 border-r border-slate-200">
@@ -808,7 +820,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "lotYards", e.target.value)
                         }
-                        className="w-24 min-h-[34px] text-right font-mono font-bold tabular-nums text-slate-900 bg-slate-50/70 focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                        className="w-28 sm:w-24 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs text-right font-mono font-bold tabular-nums text-slate-900 bg-slate-50/70 focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
                     <td className="p-0.5 border-r border-slate-200">
@@ -820,16 +832,16 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "greyParty", e.target.value)
                         }
-                        className="w-36 min-h-[34px] text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
+                        className="w-40 sm:w-36 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
                     <td className="py-1 px-2 border-r border-slate-200 text-center whitespace-nowrap">
-                      {row.photoUrl ? (
+                      {row.photoUrl || row.sheetImageUrl ? (
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
                             onClick={() => setViewerRow(row)}
-                            className="min-h-[30px] inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md cursor-pointer"
+                            className="min-h-[32px] inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md cursor-pointer"
                           >
                             <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>ছবি দেখুন</span>
@@ -840,11 +852,11 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                               setRowPhotoError(null);
                               setPhotoTargetRow(row);
                             }}
-                            title="ছবি বদলান"
-                            aria-label="ছবি বদলান"
-                            className="min-h-[30px] min-w-[28px] inline-flex items-center justify-center text-slate-500 hover:text-teal-800 hover:bg-slate-100 rounded-md cursor-pointer"
+                            title={row.photoUrl ? "ছবি বদলান" : "প্রোগ্রামের ছবি যোগ করুন"}
+                            aria-label={row.photoUrl ? "ছবি বদলান" : "প্রোগ্রামের ছবি যোগ করুন"}
+                            className="min-h-[32px] min-w-[30px] inline-flex items-center justify-center text-slate-500 hover:text-teal-800 hover:bg-slate-100 rounded-md cursor-pointer"
                           >
-                            <Upload className="w-3 h-3" aria-hidden="true" />
+                            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         </div>
                       ) : (
@@ -854,7 +866,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                             setRowPhotoError(null);
                             setPhotoTargetRow(row);
                           }}
-                          className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-900 border border-slate-200 hover:border-teal-200 rounded-md cursor-pointer"
+                          className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-900 border border-slate-200 hover:border-teal-200 rounded-md cursor-pointer"
                         >
                           <Camera className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>+ ছবি</span>

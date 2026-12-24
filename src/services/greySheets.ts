@@ -35,6 +35,7 @@ const GREY_HEADERS = [
   "সংরক্ষণের সময়",
   "এন্ট্রি আইডি",
   "ছবি",
+  "গ্রে পাতার ছবি",
 ];
 
 const PROGRAM_HEADERS = [
@@ -169,7 +170,7 @@ export async function ensureGreyTabAndHeaders(
     spreadsheetId,
     GREY_TAB,
     GREY_HEADERS,
-    "L"
+    "M"
   );
 }
 
@@ -204,13 +205,14 @@ export async function appendGreyPageToSheet(
       savedAt,
       page.id,
       sanitizeSheetPhotoValue(r.photoUrl),
+      sanitizeSheetPhotoValue(r.sheetImageUrl),
     ]);
 
   if (rows.length === 0) return 0;
 
   const appendRes = await greyGoogleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GREY_TAB}!A:L`
+      `${GREY_TAB}!A:M`
     )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
     accessToken,
     {
@@ -235,7 +237,7 @@ export async function fetchGreyRowsFromSheet(
 
   const res = await greyGoogleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GREY_TAB}!A2:L`
+      `${GREY_TAB}!A2:M`
     )}`,
     accessToken
   );
@@ -268,6 +270,7 @@ export async function fetchGreyRowsFromSheet(
         savedAt: cells[9] || "",
         entryId: cells[10] || "",
         photoUrl: (cells[11] || "").trim() || undefined,
+        sheetImageUrl: (cells[12] || "").trim() || undefined,
       };
     })
     .filter((r) => r.serialNumber || r.partyName || r.lotYards > 0);
@@ -282,7 +285,7 @@ export async function overwriteGreyRowsInSheet(
 
   await greyGoogleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GREY_TAB}!A2:L`
+      `${GREY_TAB}!A2:M`
     )}:clear`,
     accessToken,
     { method: "POST" }
@@ -306,13 +309,14 @@ export async function overwriteGreyRowsInSheet(
       r.savedAt || nowIso,
       r.entryId || "manual",
       sanitizeSheetPhotoValue(r.photoUrl),
+      sanitizeSheetPhotoValue(r.sheetImageUrl),
     ]);
 
   if (matrix.length === 0) return 0;
 
   const res = await greyGoogleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GREY_TAB}!A2:L${matrix.length + 1}`
+      `${GREY_TAB}!A2:M${matrix.length + 1}`
     )}?valueInputOption=USER_ENTERED`,
     accessToken,
     {

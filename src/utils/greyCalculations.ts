@@ -39,12 +39,25 @@ export function normalizeGreyDate(input: string | undefined): string {
   return `${day}-${month}-${year}`;
 }
 
+function canonicalSerialToken(value: string): string {
+  const cleaned = formatCleanSerial(value);
+  if (!cleaned) return "";
+  if (/^\d+$/.test(cleaned)) {
+    return String(Number(cleaned));
+  }
+  return cleaned;
+}
+
 export function parseSerialList(input: string | undefined): string[] {
   const raw = toEnglishDigits(input || "").trim();
   if (!raw) return [];
-  const parts = raw
-    .split(/[,،;\s+/]+/)
-    .map((part) => formatCleanSerial(part))
+  // Normalize numeric serial pairs separated by hyphen/dash like "720-730" without disturbing "L-720"
+  const normalizedSeparators = raw
+    .replace(/\b(?:এল|l)[\s\-–_:：.]*/gi, "")
+    .replace(/(\d)\s*[\-–—]\s*(\d)/g, "$1, $2");
+  const parts = normalizedSeparators
+    .split(/[,،;\s+/&]+/)
+    .map((part) => canonicalSerialToken(part))
     .filter((s) => s.length > 0);
   return Array.from(new Set(parts));
 }
@@ -130,6 +143,7 @@ export function normalizeGreyRowsList(rows: GreyEntryRow[]): GreyEntryRow[] {
       greyParty: resolvedGrey,
       program: parseSerialList(r.program).join(", "),
       photoUrl: r.photoUrl?.trim() || undefined,
+      sheetImageUrl: r.sheetImageUrl?.trim() || undefined,
     };
   });
 }
@@ -148,6 +162,7 @@ export interface GreyPhotoItem {
   greyParty: string;
   partyName: string;
   photoUrl: string;
+  label?: string;
 }
 
 export interface SheetEntryGreyBalance {
@@ -238,6 +253,19 @@ export function computeAllSheetGreyBalances(
             greyParty: gr.greyParty.trim(),
             partyName: gr.partyName.trim(),
             photoUrl: cleanUrl,
+            label: "প্রোগ্রাম ছবি",
+          });
+        }
+      }
+      if (gr.sheetImageUrl?.trim()) {
+        const cleanSheetUrl = gr.sheetImageUrl.trim();
+        if (!meta.photos.some((p) => p.photoUrl === cleanSheetUrl)) {
+          meta.photos.push({
+            serialNumber: rowSerials.join(", "),
+            greyParty: gr.greyParty.trim(),
+            partyName: gr.partyName.trim(),
+            photoUrl: cleanSheetUrl,
+            label: "গ্রে খাতার ছবি",
           });
         }
       }
@@ -530,6 +558,7 @@ export function buildGreyCsvContent(rows: GreyEntryRow[]): string {
     "লট (গজ)",
     "গ্রে ঘর",
     "ছবি",
+    "গ্রে পাতার ছবি",
   ];
 
   const csvRows = [header];
@@ -544,6 +573,7 @@ export function buildGreyCsvContent(rows: GreyEntryRow[]): string {
       String(r.lotYards),
       r.greyParty,
       r.photoUrl || "",
+      r.sheetImageUrl || "",
     ]);
   }
 

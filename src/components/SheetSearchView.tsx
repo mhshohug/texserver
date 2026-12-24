@@ -729,10 +729,34 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                         গ্রে এন্ট্রির বিস্তারিত ও প্রোগ্রামের ছবি:
                       </p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {greyBal.matchedGreyRows.map((gr) => (
+                        {greyBal.matchedGreyRows.map((gr) => {
+                          const rowPhotos: GreyPhotoItem[] = [];
+                          if (gr.photoUrl) {
+                            rowPhotos.push({
+                              serialNumber: gr.serialNumber,
+                              greyParty: gr.greyParty,
+                              partyName: gr.partyName,
+                              photoUrl: gr.photoUrl,
+                              label: "প্রোগ্রাম ছবি",
+                            });
+                          }
+                          if (
+                            gr.sheetImageUrl &&
+                            gr.sheetImageUrl !== gr.photoUrl
+                          ) {
+                            rowPhotos.push({
+                              serialNumber: gr.serialNumber,
+                              greyParty: gr.greyParty,
+                              partyName: gr.partyName,
+                              photoUrl: gr.sheetImageUrl,
+                              label: "গ্রে খাতার ছবি",
+                            });
+                          }
+
+                          return (
                           <div
                             key={gr.id}
-                            className="bg-white/95 border border-teal-200/70 rounded-lg px-2.5 py-2 text-[11px] flex items-start justify-between gap-2"
+                            className="bg-white/95 border border-teal-200/70 rounded-lg px-2.5 py-2 text-[11px] flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2"
                           >
                             <div className="min-w-0 space-y-1">
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -765,47 +789,43 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1 shrink-0">
-                              {gr.photoUrl ? (
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              {rowPhotos.length > 0 && (
                                 <button
                                   type="button"
                                   onClick={() =>
                                     setPhotoViewer({
                                       title: `${gr.partyName || group.partyName} · সিরিয়াল ${gr.serialNumber}`,
-                                      photos: [
-                                        {
-                                          serialNumber: gr.serialNumber,
-                                          greyParty: gr.greyParty,
-                                          partyName: gr.partyName,
-                                          photoUrl: gr.photoUrl!,
-                                        },
-                                      ],
+                                      photos: rowPhotos,
                                       targetRow: gr,
                                     })
                                   }
                                   className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md cursor-pointer whitespace-nowrap"
                                 >
                                   <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                                  <span>ছবি দেখুন</span>
+                                  <span>
+                                    ছবি দেখুন
+                                    {rowPhotos.length > 1 ? ` (${rowPhotos.length})` : ""}
+                                  </span>
                                 </button>
-                              ) : (
-                                onUploadGreyRowPhoto && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setRowPhotoError(null);
-                                      setPhotoUploadRow(gr);
-                                    }}
-                                    className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-900 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
-                                  >
-                                    <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                                    <span>+ ছবি</span>
-                                  </button>
-                                )
+                              )}
+                              {!gr.photoUrl && onUploadGreyRowPhoto && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRowPhotoError(null);
+                                    setPhotoUploadRow(gr);
+                                  }}
+                                  className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-900 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
+                                >
+                                  <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>+ ছবি</span>
+                                </button>
                               )}
                             </div>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}

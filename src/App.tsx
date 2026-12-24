@@ -2062,17 +2062,39 @@ export default function App() {
               setGreySuccessMsg(null);
               try {
                 const { accessToken, sheetId } = await ensureSheetReady();
+                let uploadedSheetImageUrl: string | undefined =
+                  draft.imageUrl &&
+                  (draft.imageUrl.startsWith("http://") ||
+                    draft.imageUrl.startsWith("https://"))
+                    ? draft.imageUrl
+                    : undefined;
+                if (draft.imageUrl && draft.imageUrl.startsWith("data:")) {
+                  try {
+                    uploadedSheetImageUrl = await uploadGreyPhotoToDrive(
+                      accessToken,
+                      draft.imageUrl,
+                      draft.title || "grey-sheet"
+                    );
+                  } catch {
+                    // Do not block saving the grey table rows if page image upload fails
+                    uploadedSheetImageUrl = undefined;
+                  }
+                }
                 const preparedRows = await Promise.all(
                   draft.rows.map(async (r) => {
-                    if (r.photoUrl && r.photoUrl.startsWith("data:")) {
-                      const driveUrl = await uploadGreyPhotoToDrive(
+                    let rowPhotoUrl = r.photoUrl;
+                    if (rowPhotoUrl && rowPhotoUrl.startsWith("data:")) {
+                      rowPhotoUrl = await uploadGreyPhotoToDrive(
                         accessToken,
-                        r.photoUrl,
+                        rowPhotoUrl,
                         `${r.partyName || "grey"}-${r.serialNumber || "program"}`
                       );
-                      return { ...r, photoUrl: driveUrl };
                     }
-                    return r;
+                    return {
+                      ...r,
+                      photoUrl: rowPhotoUrl,
+                      sheetImageUrl: r.sheetImageUrl || uploadedSheetImageUrl,
+                    };
                   })
                 );
                 const added = await appendGreyPageToSheet(accessToken, sheetId, {
