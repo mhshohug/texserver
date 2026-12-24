@@ -286,3 +286,45 @@ export async function overwriteGreyRowsInSheet(
 
   return matrix.length;
 }
+
+export async function saveProgramForSerialInGreySheet(
+  accessToken: string,
+  spreadsheetId: string,
+  serialNumber: string,
+  programValue: string
+): Promise<{ rows: GreyEntryRow[]; updatedCount: number }> {
+  const existingRows = await fetchGreyRowsFromSheet(accessToken, spreadsheetId);
+  const targetSerials = parseSerialList(serialNumber);
+  const cleanProgram = parseSerialList(programValue).join(", ");
+
+  if (targetSerials.length === 0) {
+    return { rows: existingRows, updatedCount: 0 };
+  }
+
+  const targetSet = new Set(targetSerials);
+  let updatedCount = 0;
+
+  const updatedRows = existingRows.map((row) => {
+    const rowSerials = parseSerialList(row.serialNumber);
+    const matchesTarget = rowSerials.some((s) => targetSet.has(s));
+    const previouslyLinked =
+      row.program &&
+      parseSerialList(row.program).some((p) => targetSet.has(p));
+
+    if (matchesTarget || (!cleanProgram && previouslyLinked)) {
+      updatedCount += 1;
+      return { ...row, program: cleanProgram };
+    }
+    return row;
+  });
+
+  if (updatedCount === 0) {
+    throw new Error(
+      `গ্রে এন্ট্রি শিটে সিরিয়াল "${targetSerials.join(", ")}" খুঁজে পাওয়া যায়নি। আগে গ্রে এন্ট্রি থেকে এই সিরিয়ালের লট সেভ করুন।`
+    );
+  }
+
+  await overwriteGreyRowsInSheet(accessToken, spreadsheetId, updatedRows);
+  const refreshed = await fetchGreyRowsFromSheet(accessToken, spreadsheetId);
+  return { rows: refreshed, updatedCount };
+}

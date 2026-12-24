@@ -46,6 +46,14 @@ export function parseSerialList(input: string | undefined): string[] {
   return Array.from(new Set(parts));
 }
 
+export function normalizeGreyConstruction(input: string | undefined): string {
+  const clean = toEnglishDigits(input || "").trim();
+  if (!clean) return "";
+  const match = clean.match(/^(\d{2})\s*[xX×*/\-\s]\s*(\d{2})$/);
+  if (!match) return clean;
+  return `${match[1]}×${match[2]}`;
+}
+
 export function normalizeAnalyzedGreyRows(
   data: AnalyzedGreyResponse
 ): GreyEntryRow[] {
@@ -78,7 +86,7 @@ export function normalizeAnalyzedGreyRows(
         date: parsedDate || lastDate,
         serialNumber: formatCleanSerial(row.serialNumber),
         partyName: (row.partyName || "").trim(),
-        construction: toEnglishDigits(row.construction || "").trim(),
+        construction: normalizeGreyConstruction(row.construction),
         quality: (row.quality || "").trim(),
         bahar: toEnglishDigits(row.bahar || "").trim(),
         lotYards: lotNum,
@@ -111,7 +119,7 @@ export function normalizeGreyRowsList(rows: GreyEntryRow[]): GreyEntryRow[] {
       ...r,
       date: cleanDate || lastDate,
       serialNumber: parseSerialList(r.serialNumber).join(", ") || formatCleanSerial(r.serialNumber),
-      construction: toEnglishDigits(r.construction || "").trim(),
+      construction: normalizeGreyConstruction(r.construction),
       quality: (r.quality || "").trim(),
       bahar: toEnglishDigits(r.bahar || "").trim(),
       greyParty: resolvedGrey,
@@ -180,7 +188,6 @@ export function computeGreyRowStatus(
       }
     }
 
-    // If none of the typed program serials matched any existing row, fall back to this row's own lot
     if (lotBreakdown.length === 0) {
       targetLotYards = Number.isFinite(row.lotYards) ? row.lotYards : 0;
     }
@@ -209,7 +216,6 @@ export function computeGreyRowStatus(
     ([colorName, yards]) => ({ colorName, yards })
   );
 
-  // Check if this individual row is covered inside another row's multi-serial program
   let linkedByProgramLabel: string | null = null;
   if (programSerials.length === 0 && rowSerials.length === 1) {
     const mySerial = rowSerials[0];
@@ -233,6 +239,91 @@ export function computeGreyRowStatus(
     lotBreakdown,
     colorBreakdown,
     linkedByProgramLabel,
+  };
+}
+
+export interface SheetEntryGreyBalance {
+  hasGreyMatch: boolean;
+  isProgramMode: boolean;
+  savedProgramValue: string;
+  activeSerials: string[];
+  targetLotYards: number;
+  totalFinishedForTarget: number;
+  remainingYards: number;
+  greyParties: string[];
+  lotBreakdown: Array<{ serialNumber: string; lotYards: number }>;
+}
+
+export function computeSheetEntryGreyBalance(
+  serialNumber: string,
+  savedGreyRows: GreyEntryRow[],
+  allLedgerRecords: SheetLedgerRecord[]
+): SheetEntryGreyBalance | null {
+  const entrySerials = parseSerialList(serialNumber);
+  if (entrySerials.length === 0) return null;
+
+  const entrySet = new Set(entrySerials);
+  const directRows = savedGreyRows.filter((gr) =>
+    parseSerialList(gr.serialNumber).some((s) => entrySet.has(s))
+  );
+
+  // Check if a Program is defined directly on matching row(s), or if another row's Program covers this serial
+  let programSerials: string[] = [];
+  for (const dr of directRows) {
+    const parsedProg = parseSerialList(dr.program);
+    if (parsedProg.length > 0) {
+      programSerials = parsedProg;
+      break;
+    }
+  }
+
+  if (programSerials.length === 0) {
+    const coveringOwner = savedGreyRows.find((gr) =>
+      parseSerialList(gr.program).some((p) => entrySet.has(p))
+    );
+    if (coveringOwner) {
+      programSerials = parseSerialList(coveringOwner.program);
+    }
+  }
+
+  // Also if the entry itself has comma-separated serials (e.g. "700, 720"), treat as combined
+  const isProgramMode = programSerials.length > 0 || entrySerials.length > 1;
+  const activeSerials =
+    programSerials.length > 0 ? programSerials : entrySerials;
+  const activeSet = new Set(activeSerials);
+
+  const matchedGreyRows = savedGreyRows.filter((gr) =>
+    parseSerialList(gr.serialNumber).some((s) => activeSet.has(s))
+  );
+
+  const lotBreakdown = matchedGreyRows.map((gr) => ({
+    serialNumber: parseSerialList(gr.serialNumber).join(", ") || "—",
+    lotYards: Number.isFinite(gr.lotYards) ? gr.lotYards : 0,
+  }));
+
+  const targetLotYards = lotBreakdown.reduce((acc, item) => acc + item.lotYards, 0);
+  const greyParties = Array.from(
+    new Set(matchedGreyRows.map((gr) => gr.greyParty.trim()).filter(Boolean))
+  );
+
+  const totalFinishedForTarget = allLedgerRecords.reduce((acc, rec) => {
+    const recSerial = formatCleanSerial(rec.serialNumber);
+    if (recSerial && activeSet.has(recSerial)) {
+      return acc + (rec.totalYards || 0);
+    }
+    return acc;
+  }, 0);
+
+  return {
+    hasGreyMatch: matchedGreyRows.length > 0,
+    isProgramMode,
+    savedProgramValue: programSerials.join(", "),
+    activeSerials,
+    targetLotYards,
+    totalFinishedForTarget,
+    remainingYards: targetLotYards - totalFinishedForTarget,
+    greyParties,
+    lotBreakdown,
   };
 }
 
@@ -277,8 +368,8 @@ export function computeGreyGrandSummary(
 
 export function buildGreyCsvContent(
   rows: GreyEntryRow[],
-  allGreyRows: GreyEntryRow[],
-  sheetRecords: SheetLedgerRecord[]
+  _allGreyRows?: GreyEntryRow[],
+  _sheetRecords?: SheetLedgerRecord[]
 ): string {
   const header = [
     "তারিখ",
@@ -289,15 +380,10 @@ export function buildGreyCsvContent(
     "বহর",
     "লট (গজ)",
     "গ্রে ঘর",
-    "প্রোগ্রাম",
-    "প্রোগ্রাম/মোট লট",
-    "হিসাব (কালার হয়েছে)",
-    "বাকি / পার্থক্য",
   ];
 
   const csvRows = [header];
   for (const r of rows) {
-    const calc = computeGreyRowStatus(r, allGreyRows, sheetRecords);
     csvRows.push([
       r.date,
       r.serialNumber,
@@ -307,12 +393,6 @@ export function buildGreyCsvContent(
       r.bahar,
       String(r.lotYards),
       r.greyParty,
-      r.program,
-      String(calc.targetLotYards),
-      String(calc.finishedYards),
-      calc.remainingYards >= 0
-        ? `${formatNumber(calc.remainingYards)} বাকি`
-        : `+${formatNumber(Math.abs(calc.remainingYards))} বেশি`,
     ]);
   }
 

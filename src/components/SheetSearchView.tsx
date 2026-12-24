@@ -7,8 +7,13 @@ import {
   Trash2,
   Wand2,
   Calendar,
+  Save,
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
 } from "lucide-react";
 import type { DigitMode, SheetLedgerRecord } from "../types/ledger";
+import type { GreyEntryRow } from "../types/grey";
 import {
   formatNumber,
   formatPlainNumber,
@@ -17,12 +22,15 @@ import {
   normalizeSearchValue,
   normalizeSerialCode,
   parseLedgerDateValue,
+  toEnglishDigits,
 } from "../utils/bengaliNumbers";
+import { computeSheetEntryGreyBalance } from "../utils/greyCalculations";
 
 type SearchFieldMode = "all" | "party" | "serial" | "date";
 
 interface SheetSearchViewProps {
   records: SheetLedgerRecord[];
+  savedGreyRows: GreyEntryRow[];
   spreadsheetUrl: string | null;
   isLoading: boolean;
   error: string | null;
@@ -33,10 +41,15 @@ interface SheetSearchViewProps {
     recordsToDelete: SheetLedgerRecord[],
     summaryLabel: string
   ) => void;
+  onSaveSerialProgram: (
+    serialNumber: string,
+    programValue: string
+  ) => Promise<void>;
 }
 
 export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
   records,
+  savedGreyRows,
   spreadsheetUrl,
   isLoading,
   error,
@@ -44,10 +57,59 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
   onRefresh,
   onRequestUpgradeSheet,
   onRequestDeleteRecords,
+  onSaveSerialProgram,
 }) => {
   const [query, setQuery] = useState("");
   const [searchMode, setSearchMode] = useState<SearchFieldMode>("all");
   const [selectedDate, setSelectedDate] = useState<string>("all");
+  const [programDrafts, setProgramDrafts] = useState<Record<string, string>>({});
+  const [savingProgramKey, setSavingProgramKey] = useState<string | null>(null);
+  const [programFeedback, setProgramFeedback] = useState<
+    Record<string, { type: "ok" | "err"; text: string }>
+  >({});
+
+  const handleSaveProgramClick = async (
+    groupKey: string,
+    serialNumber: string,
+    programValue: string
+  ) => {
+    setSavingProgramKey(groupKey);
+    setProgramFeedback((prev) => {
+      const next = { ...prev };
+      delete next[groupKey];
+      return next;
+    });
+    try {
+      await onSaveSerialProgram(serialNumber, programValue);
+      setProgramDrafts((prev) => {
+        const next = { ...prev };
+        delete next[groupKey];
+        return next;
+      });
+      setProgramFeedback((prev) => ({
+        ...prev,
+        [groupKey]: {
+          type: "ok",
+          text: programValue.trim()
+            ? "প্রোগ্রাম শিটে সেভ হয়েছে ও হিসাব আপডেট হয়েছে।"
+            : "প্রোগ্রাম মুছে একক লট হিসাব চালু হয়েছে।",
+        },
+      }));
+    } catch (err: unknown) {
+      setProgramFeedback((prev) => ({
+        ...prev,
+        [groupKey]: {
+          type: "err",
+          text:
+            err instanceof Error
+              ? err.message
+              : "প্রোগ্রাম সেভ করা যায়নি।",
+        },
+      }));
+    } finally {
+      setSavingProgramKey(null);
+    }
+  };
 
   const availableDates = useMemo(() => {
     const unique = Array.from(
@@ -330,7 +392,20 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
         </div>
       ) : (
         <div className="space-y-4">
-          {groupedEntries.map((group) => (
+          {groupedEntries.map((group) => {
+            const greyBal = computeSheetEntryGreyBalance(
+              group.serialNumber,
+              savedGreyRows,
+              records
+            );
+            const draftProgramVal =
+              programDrafts[group.key] !== undefined
+                ? programDrafts[group.key]
+                : greyBal?.savedProgramValue ?? "";
+            const feedback = programFeedback[group.key];
+            const isSavingThisProgram = savingProgramKey === group.key;
+
+            return (
             <article
               key={group.key}
               className="bg-white border border-slate-200 rounded-2xl sm:rounded-xl overflow-hidden"
@@ -399,6 +474,142 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                 </div>
               </div>
 
+              {greyBal && (
+                <div className="px-4 sm:px-5 py-2.5 bg-teal-50/35 border-b border-slate-200 space-y-2">
+                  <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+                    {greyBal.hasGreyMatch ? (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                        <span className="text-slate-600">
+                          {greyBal.isProgramMode
+                            ? `প্রোগ্রাম (${greyBal.activeSerials.join(", ")}) লট:`
+                            : `গ্রে লট${greyBal.greyParties.length > 0 ? ` (${greyBal.greyParties.join(", ")})` : ""}:`}{" "}
+                          <span className="font-mono font-bold text-slate-900 tabular-nums">
+                            {formatNumber(greyBal.targetLotYards, digitMode)} গজ
+                          </span>
+                          {greyBal.lotBreakdown.length > 1 && (
+                            <span className="ml-1 text-[11px] font-mono text-slate-500">
+                              (
+                              {greyBal.lotBreakdown
+                                .map(
+                                  (b) =>
+                                    `${b.serialNumber}: ${formatNumber(b.lotYards, digitMode)}`
+                                )
+                                .join(" + ")}
+                              )
+                            </span>
+                          )}
+                        </span>
+
+                        <span className="text-slate-300" aria-hidden="true">
+                          ·
+                        </span>
+
+                        <span className="text-slate-600">
+                          মোট হয়েছে:{" "}
+                          <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                            {formatNumber(greyBal.totalFinishedForTarget, digitMode)} গজ
+                          </span>
+                        </span>
+
+                        <span className="text-slate-300" aria-hidden="true">
+                          ·
+                        </span>
+
+                        {greyBal.remainingYards > 0 ? (
+                          <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                            {formatNumber(greyBal.remainingYards, digitMode)} গজ বাকি
+                          </span>
+                        ) : greyBal.remainingYards === 0 ? (
+                          <span className="font-mono font-bold text-slate-700 tabular-nums">
+                            0 গজ (সম্পূর্ণ)
+                          </span>
+                        ) : (
+                          <span className="font-mono font-bold text-amber-700 tabular-nums">
+                            +{formatNumber(Math.abs(greyBal.remainingYards), digitMode)} গজ বেশি হয়েছে
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-500">
+                        গ্রে এন্ট্রি শিটে সিরিয়াল{" "}
+                        <span className="font-mono font-semibold text-slate-700">
+                          {group.serialNumber}
+                        </span>
+                        -এর লট পাওয়া যায়নি
+                        {greyBal.totalFinishedForTarget > group.totalYards && (
+                          <span className="ml-2 text-slate-600 font-mono">
+                            (সব তারিখ মিলে হয়েছে:{" "}
+                            {formatNumber(greyBal.totalFinishedForTarget, digitMode)} গজ)
+                          </span>
+                        )}
+                      </p>
+                    )}
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <label className="flex items-center gap-1.5 text-xs text-slate-700 min-w-0 flex-1 sm:flex-initial">
+                        <span className="font-semibold text-teal-900 whitespace-nowrap">
+                          প্রোগ্রাম:
+                        </span>
+                        <input
+                          type="text"
+                          value={draftProgramVal}
+                          placeholder="যেমন: 700, 720"
+                          aria-label={`সিরিয়াল ${group.serialNumber} প্রোগ্রাম`}
+                          onChange={(e) => {
+                            const cleaned = toEnglishDigits(e.target.value).replace(
+                              /\b(?:এল|l)[\s\-–_.:]*/gi,
+                              ""
+                            );
+                            setProgramDrafts((prev) => ({
+                              ...prev,
+                              [group.key]: cleaned,
+                            }));
+                          }}
+                          className="w-full sm:w-36 min-h-[36px] sm:min-h-[32px] px-2.5 py-1 text-xs font-mono font-semibold text-teal-950 bg-white border border-teal-200 rounded-lg placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+                        />
+                      </label>
+
+                      <button
+                        type="button"
+                        disabled={isSavingThisProgram}
+                        onClick={() =>
+                          void handleSaveProgramClick(
+                            group.key,
+                            group.serialNumber,
+                            draftProgramVal
+                          )
+                        }
+                        className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      >
+                        {isSavingThisProgram ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>{isSavingThisProgram ? "সেভ হচ্ছে..." : "সেভ"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {feedback && (
+                    <div
+                      className={`flex items-center gap-1.5 text-[11px] font-medium ${
+                        feedback.type === "ok"
+                          ? "text-emerald-800"
+                          : "text-red-700"
+                      }`}
+                    >
+                      {feedback.type === "ok" ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{feedback.text}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="divide-y divide-slate-100">
                 {group.items.map((item) => {
                   const bundleFormula = item.bundles
@@ -457,7 +668,8 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                 })}
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

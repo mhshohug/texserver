@@ -28,6 +28,7 @@ import {
   appendGreyPageToSheet,
   fetchGreyRowsFromSheet,
   overwriteGreyRowsInSheet,
+  saveProgramForSerialInGreySheet,
 } from "./services/greySheets";
 import {
   DEFAULT_GLOSSARY,
@@ -1967,7 +1968,6 @@ export default function App() {
 
         {activeView === "grey" ? (
           <GreyEntryView
-            sheetRecords={sheetRecords}
             spreadsheetUrl={spreadsheetUrl}
             savedGreyRows={savedGreyRows}
             draftPage={greyDraftPage}
@@ -2051,6 +2051,7 @@ export default function App() {
         ) : activeView === "sheets" ? (
           <SheetSearchView
             records={sheetRecords}
+            savedGreyRows={savedGreyRows}
             spreadsheetUrl={spreadsheetUrl}
             isLoading={isLoadingSheet}
             error={sheetError}
@@ -2058,6 +2059,24 @@ export default function App() {
             onRefresh={handleRefreshSheet}
             onRequestUpgradeSheet={handleRequestUpgradeSheet}
             onRequestDeleteRecords={handleRequestDeleteRecords}
+            onSaveSerialProgram={async (serialNumber, programValue) => {
+              if (!user) {
+                setNeedsAuth(true);
+                throw new Error("প্রোগ্রাম সেভ করতে আগে Google অ্যাকাউন্টে সাইন ইন করুন।");
+              }
+              try {
+                const { accessToken, sheetId } = await ensureSheetReady();
+                const res = await saveProgramForSerialInGreySheet(
+                  accessToken,
+                  sheetId,
+                  serialNumber,
+                  programValue
+                );
+                setSavedGreyRows(res.rows);
+              } catch (err) {
+                throw new Error(handleWorkspaceError(err));
+              }
+            }}
           />
         ) : activeView === "glossary" ? (
           <GlossaryView

@@ -656,7 +656,7 @@ const GREY_SCHEMA = {
           construction: {
             type: "string",
             description:
-              "Fabric construction from the 6th column on the left page in English digits (e.g. '50×50', '40×40', '60×60', '60×70'). SKIP the small narrow mark column between partyName and construction.",
+              "Fabric construction from the 6th column on the left page in English digits. Common values are '50×50', '60×80', '50×80', '40×40', '80×80', '60×60', '60×70'. SKIP the small narrow mark column between partyName and construction.",
           },
           quality: {
             type: "string",
@@ -705,7 +705,7 @@ LEFT PAGE:
 3. Col 3 — [SKIP THIS COLUMN]: Ignore challan/bill reference numbers with checkmarks (like ৩৩৩২, ১২, ৫৬০, ৭৬৭).
 4. Col 4 — পার্টির নাম (Party Name): e.g. লিউজা, পাকিজা, কটন ফেয়ার, রবিন টেক্সটাইল, ড্রীম ফেব্রিক্স, অগ্রদূত বস্ত্রালয়, নূর টেক্সটাইল, তানভির ফেব্রিক্স, ফয়সাল টেক্সটাইল, আলিফ টেক্সটাইল, মিম ফ্যাশন, হোসেনা.
 5. Col 5 — [SKIP THIS COLUMN]: Ignore the small narrow mark/note column immediately after party name.
-6. Col 6 — কনস্ট্রাকশন (Construction): e.g. ৫০×৫০ -> "50×50", ৪০×৪০ -> "40×40", ৬০×৬০ -> "60×60", ৬০×৭০ -> "60×70". Always convert digits to English (0-9).
+6. Col 6 — কনস্ট্রাকশন (Construction): Standard constructions in this factory are: "50×50", "60×80", "50×80", "40×40", "80×80" (and occasionally "60×60" or "60×70"). Always read handwritten Bengali digits carefully (৫০×৫০ -> "50×50", ৬০×৮০ -> "60×80", ৫০×৮০ -> "50×80", ৪০×৪০ -> "40×40", ৮০×৮০ -> "80×80", ৬০×৬০ -> "60×60", ৬০×৭০ -> "60×70") and output in English digits using "×". Do NOT misread ৮০ (80) as ৩০ or ৬০ as ৯০.
 7. Col 7 — কোয়ালিটি (Quality): Written only on some rows (e.g. সালোয়ার, ওড়না, পপলিন, ভয়েল, বডি). Keep exact value if written on that row; if blank on that row, return "" (DO NOT copy down from above).
 
 RIGHT PAGE (aligned row-by-row with the left page):
@@ -717,7 +717,7 @@ RIGHT PAGE (aligned row-by-row with the left page):
 
 CRITICAL DIGIT RULES:
 - Convert ALL handwritten Bengali digits (০=0, ১=1, ২=2, ৩=3, ৪=4, ৫=5, ৬=6, ৭=7, ৮=8, ৯=9) strictly into English digits (0-9).
-- Double check every handwritten digit in Serial and Lot columns carefully (watch out for ৩ vs ৬, ৭ vs ২, ৫ vs ৯, ৪ vs ৮).`;
+- Double check every handwritten digit in Serial, Construction, and Lot columns carefully (watch out for ৩ vs ৬, ৭ vs ২, ৫ vs ৯, ৪ vs ৮).`;
 }
 
 app.post("/api/analyze-grey", async (req, res) => {

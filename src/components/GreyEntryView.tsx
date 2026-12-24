@@ -17,7 +17,6 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import type { SheetLedgerRecord } from "../types/ledger";
 import type {
   AnalyzedGreyResponse,
   GreyEntryRow,
@@ -30,16 +29,14 @@ import {
 } from "../utils/bengaliNumbers";
 import {
   buildGreyCsvContent,
-  computeGreyGrandSummary,
-  computeGreyRowStatus,
   createGreyId,
   normalizeAnalyzedGreyRows,
+  normalizeGreyConstruction,
   normalizeGreyDate,
   parseSerialList,
 } from "../utils/greyCalculations";
 
 interface GreyEntryViewProps {
-  sheetRecords: SheetLedgerRecord[];
   spreadsheetUrl: string | null;
   savedGreyRows: GreyEntryRow[];
   draftPage: GreyRegisterPage | null;
@@ -54,7 +51,6 @@ interface GreyEntryViewProps {
 }
 
 type GreySubTab = "draft" | "sheet";
-type GreyBalanceFilter = "all" | "remaining" | "done" | "program";
 
 async function compressGreyImage(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -93,7 +89,6 @@ async function compressGreyImage(file: File): Promise<string> {
 }
 
 export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
-  sheetRecords,
   spreadsheetUrl,
   savedGreyRows,
   draftPage,
@@ -110,7 +105,6 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
     draftPage && draftPage.rows.length > 0 ? "draft" : "sheet"
   );
   const [searchQuery, setSearchQuery] = useState("");
-  const [balanceFilter, setBalanceFilter] = useState<GreyBalanceFilter>("all");
   const [showPhoto, setShowPhoto] = useState(true);
 
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
@@ -134,59 +128,29 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
   const activeRows =
     subTab === "draft" ? draftPage?.rows ?? [] : currentSheetRows;
 
-  // Combine both saved sheet rows + draft rows so comma-serial Programs can reference across any row
-  const allCombinedGreyRows = useMemo(() => {
-    const map = new Map<string, GreyEntryRow>();
-    for (const r of currentSheetRows) {
-      map.set(`sheet_${r.rowIndex ?? r.id}`, r);
-    }
-    if (draftPage) {
-      for (const r of draftPage.rows) {
-        map.set(`draft_${r.id}`, r);
-      }
-    }
-    return Array.from(map.values());
-  }, [currentSheetRows, draftPage]);
-
-  const grandSummary = useMemo(
-    () => computeGreyGrandSummary(activeRows, sheetRecords),
-    [activeRows, sheetRecords]
+  const totalLotYards = useMemo(
+    () =>
+      activeRows.reduce(
+        (acc, r) => acc + (Number.isFinite(r.lotYards) ? r.lotYards : 0),
+        0
+      ),
+    [activeRows]
   );
 
-  const filteredRowsWithCalc = useMemo(() => {
+  const filteredRows = useMemo(() => {
     const q = toEnglishDigits(searchQuery).trim().toLowerCase();
-
-    return activeRows
-      .map((row) => ({
-        row,
-        calc: computeGreyRowStatus(row, allCombinedGreyRows, sheetRecords),
-      }))
-      .filter(({ row, calc }) => {
-        if (balanceFilter === "remaining" && calc.remainingYards <= 0) {
-          return false;
-        }
-        if (balanceFilter === "done" && calc.remainingYards > 0) {
-          return false;
-        }
-        if (balanceFilter === "program" && !calc.isProgramMode) {
-          return false;
-        }
-
-        if (!q) return true;
-
-        return (
-          row.date.toLowerCase().includes(q) ||
-          row.serialNumber.toLowerCase().includes(q) ||
-          row.partyName.toLowerCase().includes(q) ||
-          row.construction.toLowerCase().includes(q) ||
-          row.quality.toLowerCase().includes(q) ||
-          row.bahar.toLowerCase().includes(q) ||
-          row.greyParty.toLowerCase().includes(q) ||
-          row.program.toLowerCase().includes(q) ||
-          calc.colorBreakdown.some((c) => c.colorName.toLowerCase().includes(q))
-        );
-      });
-  }, [activeRows, allCombinedGreyRows, sheetRecords, searchQuery, balanceFilter]);
+    if (!q) return activeRows;
+    return activeRows.filter(
+      (row) =>
+        row.date.toLowerCase().includes(q) ||
+        row.serialNumber.toLowerCase().includes(q) ||
+        row.partyName.toLowerCase().includes(q) ||
+        row.construction.toLowerCase().includes(q) ||
+        row.quality.toLowerCase().includes(q) ||
+        row.bahar.toLowerCase().includes(q) ||
+        row.greyParty.toLowerCase().includes(q)
+    );
+  }, [activeRows, searchQuery]);
 
   const handleAnalyzeGreyFile = async (file: File) => {
     if (!file.type.startsWith("image/")) return;
@@ -245,13 +209,18 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
       if (field === "date") {
         return { ...row, date: toEnglishDigits(rawValue) };
       }
-      if (field === "serialNumber" || field === "program") {
-        // Allow user to type commas naturally while converting Bengali digits to English & stripping L-
-        const cleaned = toEnglishDigits(rawValue).replace(/\b(?:এল|l)[\s\-–_.:]*/gi, "");
-        return { ...row, [field]: cleaned };
+      if (field === "serialNumber") {
+        const cleaned = toEnglishDigits(rawValue).replace(
+          /\b(?:এল|l)[\s\-–_.:]*/gi,
+          ""
+        );
+        return { ...row, serialNumber: cleaned };
       }
-      if (field === "construction" || field === "bahar") {
-        return { ...row, [field]: toEnglishDigits(rawValue) };
+      if (field === "construction") {
+        return { ...row, construction: toEnglishDigits(rawValue) };
+      }
+      if (field === "bahar") {
+        return { ...row, bahar: toEnglishDigits(rawValue) };
       }
       return { ...row, [field]: rawValue };
     };
@@ -311,7 +280,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
   };
 
   const handleDownloadCsv = () => {
-    const csv = buildGreyCsvContent(activeRows, allCombinedGreyRows, sheetRecords);
+    const csv = buildGreyCsvContent(activeRows);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -334,13 +303,20 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
             ...r,
             date: normalizeGreyDate(r.date),
             serialNumber: parseSerialList(r.serialNumber).join(", "),
-            program: parseSerialList(r.program).join(", "),
+            construction: normalizeGreyConstruction(r.construction),
           })),
         });
         setEditableSheetRows(null);
         setSubTab("sheet");
       } else if (confirmSaveModal.mode === "sheet") {
-        await onSaveEditedSheetRows(currentSheetRows);
+        await onSaveEditedSheetRows(
+          currentSheetRows.map((r) => ({
+            ...r,
+            date: normalizeGreyDate(r.date),
+            serialNumber: parseSerialList(r.serialNumber).join(", "),
+            construction: normalizeGreyConstruction(r.construction),
+          }))
+        );
         setEditableSheetRows(null);
       }
       setConfirmSaveModal(null);
@@ -352,19 +328,19 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
   const hasUnsavedSheetEdits = editableSheetRows !== null;
 
   return (
-    <div className="space-y-5">
-      {/* Header Row */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+    <div className="space-y-3.5">
+      {/* Compact Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 font-display">
-            গ্রে এন্ট্রি ও লট ব্যালেন্স
+          <h1 className="text-lg sm:text-xl font-bold text-slate-900 font-display">
+            গ্রে এন্ট্রি
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            গ্রে খাতা স্ক্যান করে সিরিয়াল অনুযায়ী লট রাখুন এবং হিসাব শিট থেকে কালার হওয়া গজ অটো বিয়োগ দেখুন
+          <p className="text-xs text-slate-500">
+            গ্রে খাতার ছবি স্ক্যান করে এডিট ও Google Sheet-এ সেভ করুন (বাকি/হিসাব ফলাফল গুগল শিট সার্চে দেখবে)।
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -372,7 +348,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
               setPreviewUrl(null);
               setUploadModalOpen(true);
             }}
-            className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="col-span-2 sm:col-span-1 min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap cursor-pointer"
           >
             <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>গ্রে ছবি আপলোড</span>
@@ -385,10 +361,10 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
               await onRefreshGreySheet();
             }}
             disabled={isLoadingGreySheet}
-            className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            className="min-h-[40px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
             <RefreshCw
-              className={`w-4 h-4 ${isLoadingGreySheet ? "animate-spin" : ""}`}
+              className={`w-3.5 h-3.5 ${isLoadingGreySheet ? "animate-spin" : ""}`}
               aria-hidden="true"
             />
             <span>রিফ্রেশ</span>
@@ -399,9 +375,9 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
               href={spreadsheetUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[40px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap"
             >
-              <ExternalLink className="w-4 h-4" aria-hidden="true" />
+              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Google Sheet</span>
             </a>
           )}
@@ -410,7 +386,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
 
       {/* Notices */}
       {greySheetError && (
-        <div className="p-3 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-3 text-xs text-red-800">
+        <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-2 text-xs text-red-800">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 text-red-600" aria-hidden="true" />
             <span>{greySheetError}</span>
@@ -420,13 +396,13 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
             onClick={onClearMessages}
             className="font-medium hover:underline shrink-0 cursor-pointer"
           >
-            বন্ধ করুন
+            বন্ধ
           </button>
         </div>
       )}
 
       {greySuccessMsg && (
-        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3 text-xs text-emerald-900">
+        <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-xs text-emerald-900">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" aria-hidden="true" />
             <span>{greySuccessMsg}</span>
@@ -436,73 +412,42 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
             onClick={onClearMessages}
             className="font-medium hover:underline shrink-0 cursor-pointer"
           >
-            বন্ধ করুন
+            বন্ধ
           </button>
         </div>
       )}
 
-      {/* KPI Summary Strip */}
-      <div className="bg-slate-200 border border-slate-200 rounded-2xl sm:rounded-xl overflow-hidden grid grid-cols-2 lg:grid-cols-4 gap-px">
-        <div className="bg-white p-3.5 sm:p-5 min-w-0">
-          <p className="text-xs font-medium text-slate-500 truncate">মোট গ্রে লট</p>
-          <p className="mt-1 text-xl sm:text-3xl font-bold text-slate-900 font-mono tabular-nums truncate">
-            {formatNumber(grandSummary.totalLotYards)}{" "}
-            <span className="text-xs sm:text-sm font-sans font-medium text-slate-600">গজ</span>
+      {/* Compact 2-Column KPI Strip */}
+      <div className="bg-slate-200 border border-slate-200 rounded-xl overflow-hidden grid grid-cols-2 gap-px">
+        <div className="bg-white px-3.5 py-2.5 sm:px-4 sm:py-3 min-w-0">
+          <p className="text-[11px] font-medium text-slate-500">মোট গ্রে লট</p>
+          <p className="text-lg sm:text-2xl font-bold text-slate-900 font-mono tabular-nums truncate">
+            {formatNumber(totalLotYards)}{" "}
+            <span className="text-xs font-sans font-medium text-slate-600">গজ</span>
           </p>
         </div>
-
-        <div className="bg-white p-3.5 sm:p-5 min-w-0">
-          <p className="text-xs font-medium text-slate-500 truncate">
-            কালার হয়েছে (হিসাব শিট)
-          </p>
-          <p className="mt-1 text-xl sm:text-3xl font-bold text-teal-800 font-mono tabular-nums truncate">
-            {formatNumber(grandSummary.totalFinishedYards)}{" "}
-            <span className="text-xs sm:text-sm font-sans font-medium text-slate-600">গজ</span>
-          </p>
-        </div>
-
-        <div className="bg-white p-3.5 sm:p-5 min-w-0">
-          <p className="text-xs font-medium text-slate-500 truncate">
-            {grandSummary.totalRemainingYards >= 0 ? "মোট বাকি আছে" : "মোট বেশি হয়েছে"}
-          </p>
-          <p
-            className={`mt-1 text-xl sm:text-3xl font-bold font-mono tabular-nums truncate ${
-              grandSummary.totalRemainingYards > 0
-                ? "text-amber-700"
-                : grandSummary.totalRemainingYards < 0
-                ? "text-red-700"
-                : "text-emerald-700"
-            }`}
-          >
-            {formatNumber(Math.abs(grandSummary.totalRemainingYards))}{" "}
-            <span className="text-xs sm:text-sm font-sans font-medium text-slate-600">গজ</span>
-          </p>
-        </div>
-
-        <div className="bg-white p-3.5 sm:p-5 min-w-0">
-          <p className="text-xs font-medium text-slate-500 truncate">এন্ট্রি ও ম্যাচিং</p>
-          <p className="mt-1 text-xl sm:text-3xl font-bold text-slate-900 font-mono tabular-nums truncate">
+        <div className="bg-white px-3.5 py-2.5 sm:px-4 sm:py-3 min-w-0">
+          <p className="text-[11px] font-medium text-slate-500">মোট সারি</p>
+          <p className="text-lg sm:text-2xl font-bold text-teal-800 font-mono tabular-nums truncate">
             {activeRows.length}{" "}
-            <span className="text-xs sm:text-sm font-sans font-medium text-slate-600">
-              সারি · {grandSummary.matchedSerialCount} ম্যাচ
-            </span>
+            <span className="text-xs font-sans font-medium text-slate-600">টি এন্ট্রি</span>
           </p>
         </div>
       </div>
 
-      {/* Mode Switcher + Search + Save Actions */}
-      <div className="bg-white border border-slate-200 rounded-2xl sm:rounded-xl p-4 space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+      {/* Compact Mode + Search + Action Toolbar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <div
               role="group"
               aria-label="গ্রে এন্ট্রি মোড"
-              className="grid grid-cols-2 sm:inline-flex items-center p-1 bg-slate-100 rounded-xl sm:rounded-lg"
+              className="grid grid-cols-2 sm:inline-flex items-center p-1 bg-slate-100 rounded-lg w-full sm:w-auto"
             >
               <button
                 type="button"
                 onClick={() => setSubTab("draft")}
-                className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg sm:rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                className={`min-h-[36px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                   subTab === "draft"
                     ? "bg-white text-slate-900 shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
@@ -513,13 +458,13 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSubTab("sheet")}
-                className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg sm:rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                className={`min-h-[36px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                   subTab === "sheet"
                     ? "bg-white text-slate-900 shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                সেভকৃত গ্রে শিট ({currentSheetRows.length})
+                সেভকৃত শিট ({currentSheetRows.length})
               </button>
             </div>
 
@@ -527,7 +472,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowPhoto((v) => !v)}
-                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                className="min-h-[36px] sm:min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg whitespace-nowrap cursor-pointer"
               >
                 {showPhoto ? (
                   <>
@@ -537,28 +482,28 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                 ) : (
                   <>
                     <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>খাতার ছবি দেখুন</span>
+                    <span>ছবি দেখুন</span>
                   </>
                 )}
               </button>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-3 sm:flex items-center gap-2">
             <button
               type="button"
               onClick={handleAddEmptyRow}
-              className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>নতুন সারি</span>
+              <span>সারি যোগ</span>
             </button>
 
             <button
               type="button"
               onClick={handleDownloadCsv}
               disabled={activeRows.length === 0}
-              className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40"
+              className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               <span>CSV</span>
@@ -576,10 +521,10 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                   }
                 }}
                 disabled={!draftPage || draftPage.rows.length === 0}
-                className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40"
+                className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>গ্রে শিটে সেভ করুন</span>
+                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>শিটে সেভ</span>
               </button>
             ) : (
               <button
@@ -591,68 +536,46 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                   })
                 }
                 disabled={!hasUnsavedSheetEdits}
-                className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40"
+                className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40"
               >
-                <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>পরিবর্তন শিটে সেভ করুন</span>
+                <Save className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>সেভ করুন</span>
               </button>
             )}
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center gap-3 pt-2 border-t border-slate-100">
-          <div className="relative flex-1 min-w-0">
-            <Search
-              className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="তারিখ, সিরিয়াল (706), পার্টি, গ্রে ঘর বা প্রোগ্রাম খুঁজুন..."
-              className="w-full min-h-[42px] sm:min-h-0 pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600"
-            />
-          </div>
-
-          <div
-            role="group"
-            aria-label="অবস্থা ফিল্টার"
-            className="grid grid-cols-4 sm:inline-flex items-center p-1 bg-slate-100 rounded-lg shrink-0"
-          >
-            {(
-              [
-                { id: "all", label: "সব" },
-                { id: "remaining", label: "বাকি" },
-                { id: "done", label: "সম্পূর্ণ/বেশি" },
-                { id: "program", label: "প্রোগ্রাম" },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setBalanceFilter(f.id)}
-                className={`min-h-[36px] sm:min-h-0 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  balanceFilter === f.id
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+        <div className="relative">
+          <Search
+            className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="তারিখ, সিরিয়াল (706), পার্টি বা গ্রে ঘর খুঁজুন..."
+            className="w-full min-h-[40px] sm:min-h-0 pl-9 pr-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600"
+          />
         </div>
       </div>
 
-      {/* Collapsible Reference Photo for Scanned Draft */}
+      {/* Collapsible Photo Preview */}
       {subTab === "draft" && draftPage?.imageUrl && showPhoto && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
-            <span className="font-semibold text-slate-800">{draftPage.title}</span>
-            <span>প্রয়োজনে নিচের টেবিলে সরাসরি এডিট বা প্রোগ্রাম কলাম পূরণ করুন</span>
+          <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
+            <input
+              type="text"
+              value={draftPage.title}
+              aria-label="গ্রে এন্ট্রির শিরোনাম"
+              onChange={(e) =>
+                onUpdateDraftPage({ ...draftPage, title: e.target.value })
+              }
+              className="font-semibold text-slate-900 bg-transparent border-b border-transparent focus:border-teal-600 focus:outline-none flex-1 min-w-0 mr-2"
+            />
+            <span className="text-[11px] text-slate-500 shrink-0">স্ক্যান করা ছবি</span>
           </div>
-          <div className="p-3 bg-slate-100/70 max-h-[360px] overflow-auto flex justify-center">
+          <div className="p-2 bg-slate-100/70 max-h-[260px] overflow-auto flex justify-center">
             <img
               src={draftPage.imageUrl}
               alt={draftPage.title}
@@ -662,9 +585,9 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
         </div>
       )}
 
-      {/* Main Editable Data Grid */}
+      {/* Loading / Empty / Data List */}
       {isLoadingGreySheet && subTab === "sheet" ? (
-        <div className="space-y-2.5">
+        <div className="space-y-2">
           {[1, 2, 3].map((k) => (
             <div
               key={k}
@@ -673,82 +596,185 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
           ))}
         </div>
       ) : activeRows.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-3">
-          <div className="w-11 h-11 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center mx-auto">
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2.5">
+          <div className="w-10 h-10 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center mx-auto">
             <FileSpreadsheet className="w-5 h-5" aria-hidden="true" />
           </div>
-          <div className="space-y-1">
-            <p className="text-sm font-semibold text-slate-900">
-              {subTab === "draft"
-                ? "এখনো কোনো গ্রে খাতার ছবি স্ক্যান করা হয়নি"
-                : "Google Sheet-এ এখনো কোনো গ্রে এন্ট্রি সেভ করা হয়নি"}
-            </p>
-            <p className="text-xs text-slate-500 max-w-md mx-auto">
-              উপরের “গ্রে ছবি আপলোড” বাটনে ক্লিক করে গ্রে রেজিস্টার খাতার ছবি দিন—স্বয়ংক্রিয়ভাবে তারিখ পূরণ ও হিসাব শিট থেকে কালার গজ বিয়োগ হয়ে যাবে।
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setScanError(null);
-              setPreviewUrl(null);
-              setUploadModalOpen(true);
-            }}
-            className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer"
-          >
-            <Upload className="w-4 h-4" aria-hidden="true" />
-            <span>গ্রে ছবি আপলোড করুন</span>
-          </button>
+          <p className="text-sm font-semibold text-slate-900">
+            {subTab === "draft"
+              ? "এখনো কোনো গ্রে খাতার ছবি স্ক্যান করা হয়নি"
+              : "Google Sheet-এ এখনো কোনো গ্রে এন্ট্রি সেভ করা হয়নি"}
+          </p>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            “গ্রে ছবি আপলোড” বাটনে ক্লিক করে গ্রে খাতার ছবি দিন বা “সারি যোগ” দিয়ে নিজে লিখুন।
+          </p>
         </div>
       ) : (
-        <div className="bg-white border border-slate-200 rounded-2xl sm:rounded-xl overflow-hidden">
-          <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
-            <span>
-              <strong className="text-slate-900">প্রোগ্রাম টিপস:</strong> একাধিক লট এক প্রোগ্রামে জুড়তে{" "}
-              <span className="font-mono font-semibold text-slate-900">প্রোগ্রাম</span> ঘরে কমা দিয়ে সিরিয়াল লিখুন (যেমন{" "}
-              <span className="font-mono font-semibold text-teal-800">700, 720</span>) — তাহলে প্রোগ্রাম প্রাধান্য পাবে ও দুই লট যোগ হয়ে বিয়োগ হবে।
-            </span>
+        <>
+          {/* MOBILE VIEW: Clean, Compact 100%-Editable Cards */}
+          <div className="md:hidden space-y-2.5">
+            {filteredRows.map((row, idx) => (
+              <article
+                key={row.id}
+                className="bg-white border border-slate-200 rounded-xl p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[11px] font-mono text-slate-400">
+                      #{idx + 1}
+                    </span>
+                    <input
+                      type="text"
+                      value={row.date}
+                      aria-label="তারিখ"
+                      placeholder="30-11-26"
+                      onChange={(e) =>
+                        updateRowField(row.id, "date", e.target.value)
+                      }
+                      className="w-24 text-xs font-mono font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded px-2 py-1 focus:outline-none focus:border-teal-600"
+                    />
+                    <input
+                      type="text"
+                      value={row.serialNumber}
+                      aria-label="সিরিয়াল"
+                      placeholder="সিরিয়াল"
+                      onChange={(e) =>
+                        updateRowField(row.id, "serialNumber", e.target.value)
+                      }
+                      className="w-20 text-xs font-mono font-bold text-teal-900 bg-teal-50/60 border border-teal-200 rounded px-2 py-1 focus:outline-none focus:border-teal-600"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteRow(row.id)}
+                    aria-label="সারি মুছুন"
+                    className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-12 gap-2">
+                  <label className="col-span-7 block">
+                    <span className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                      পার্টি
+                    </span>
+                    <input
+                      type="text"
+                      value={row.partyName}
+                      placeholder="পার্টির নাম"
+                      onChange={(e) =>
+                        updateRowField(row.id, "partyName", e.target.value)
+                      }
+                      className="w-full min-h-[36px] text-xs font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 focus:bg-white focus:outline-none focus:border-teal-600"
+                    />
+                  </label>
+
+                  <label className="col-span-5 block">
+                    <span className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                      লট (গজ)
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={row.lotYards ? String(row.lotYards) : ""}
+                      placeholder="0"
+                      onChange={(e) =>
+                        updateRowField(row.id, "lotYards", e.target.value)
+                      }
+                      className="w-full min-h-[36px] text-right text-xs font-mono font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 focus:bg-white focus:outline-none focus:border-teal-600"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="block">
+                    <span className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                      কনস্ট্রাকশন
+                    </span>
+                    <input
+                      type="text"
+                      value={row.construction}
+                      placeholder="50×50"
+                      onChange={(e) =>
+                        updateRowField(row.id, "construction", e.target.value)
+                      }
+                      className="w-full min-h-[34px] text-xs font-mono text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 focus:bg-white focus:outline-none focus:border-teal-600"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                      কোয়ালিটি
+                    </span>
+                    <input
+                      type="text"
+                      value={row.quality}
+                      placeholder="—"
+                      onChange={(e) =>
+                        updateRowField(row.id, "quality", e.target.value)
+                      }
+                      className="w-full min-h-[34px] text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 focus:bg-white focus:outline-none focus:border-teal-600"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                      বহর
+                    </span>
+                    <input
+                      type="text"
+                      value={row.bahar}
+                      placeholder="—"
+                      onChange={(e) =>
+                        updateRowField(row.id, "bahar", e.target.value)
+                      }
+                      className="w-full min-h-[34px] text-xs font-mono text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 focus:bg-white focus:outline-none focus:border-teal-600"
+                    />
+                  </label>
+                </div>
+
+                <label className="block">
+                  <span className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                    গ্রে ঘর
+                  </span>
+                  <input
+                    type="text"
+                    value={row.greyParty}
+                    placeholder="গ্রে মিল/ট্রেডার্স"
+                    onChange={(e) =>
+                      updateRowField(row.id, "greyParty", e.target.value)
+                    }
+                    className="w-full min-h-[34px] text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 focus:bg-white focus:outline-none focus:border-teal-600"
+                  />
+                </label>
+              </article>
+            ))}
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1160px] text-xs border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2.5 pl-3.5 pr-2 text-left whitespace-nowrap">তারিখ</th>
-                  <th className="py-2.5 px-2 text-left whitespace-nowrap">সিরিয়াল</th>
-                  <th className="py-2.5 px-2 text-left whitespace-nowrap">পার্টি</th>
-                  <th className="py-2.5 px-2 text-left whitespace-nowrap">কনস্ট্রাকশন</th>
-                  <th className="py-2.5 px-2 text-left whitespace-nowrap">কোয়ালিটি</th>
-                  <th className="py-2.5 px-2 text-left whitespace-nowrap">বহর</th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">লট (গজ)</th>
-                  <th className="py-2.5 px-2 text-left whitespace-nowrap">গ্রে ঘর</th>
-                  <th className="py-2.5 px-2 text-left whitespace-nowrap text-teal-900">
-                    প্রোগ্রাম (সিরিয়াল কমা)
-                  </th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">
-                    হয়েছে (হিসাব শিট)
-                  </th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">
-                    বাকি / পার্থক্য
-                  </th>
-                  <th className="py-2.5 pl-2 pr-3.5 w-10 text-right">
-                    <span className="sr-only">মুছুন</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredRowsWithCalc.map(({ row, calc }) => {
-                  const isOver = calc.remainingYards < 0;
-                  const isComplete = calc.remainingYards === 0 && calc.targetLotYards > 0;
-
-                  return (
-                    <tr
-                      key={row.id}
-                      className={`hover:bg-slate-50/80 transition-colors align-top ${
-                        calc.isProgramMode ? "bg-teal-50/25" : ""
-                      }`}
-                    >
-                      <td className="py-2 pl-3.5 pr-1.5">
+          {/* DESKTOP VIEW: Clean Compact 8-Column Editable Table */}
+          <div className="hidden md:block bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[820px] text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2 pl-3 pr-1.5 text-left whitespace-nowrap">তারিখ</th>
+                    <th className="py-2 px-1.5 text-left whitespace-nowrap">সিরিয়াল</th>
+                    <th className="py-2 px-1.5 text-left whitespace-nowrap">পার্টি</th>
+                    <th className="py-2 px-1.5 text-left whitespace-nowrap">কনস্ট্রাকশন</th>
+                    <th className="py-2 px-1.5 text-left whitespace-nowrap">কোয়ালিটি</th>
+                    <th className="py-2 px-1.5 text-left whitespace-nowrap">বহর</th>
+                    <th className="py-2 px-1.5 text-right whitespace-nowrap">লট (গজ)</th>
+                    <th className="py-2 px-1.5 text-left whitespace-nowrap">গ্রে ঘর</th>
+                    <th className="py-2 pl-1 pr-3 w-9 text-right">
+                      <span className="sr-only">মুছুন</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredRows.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-50/80 transition-colors">
+                      <td className="py-1.5 pl-3 pr-1">
                         <input
                           type="text"
                           value={row.date}
@@ -760,39 +786,31 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                           className="w-24 font-mono tabular-nums text-slate-800 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
                         />
                       </td>
-
-                      <td className="py-2 px-1.5">
+                      <td className="py-1.5 px-1">
                         <input
                           type="text"
                           value={row.serialNumber}
-                          aria-label="সিরিয়াল নাম্বার"
+                          aria-label="সিরিয়াল"
                           placeholder="706"
                           onChange={(e) =>
                             updateRowField(row.id, "serialNumber", e.target.value)
                           }
                           className="w-20 font-mono font-semibold tabular-nums text-slate-900 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
                         />
-                        {calc.linkedByProgramLabel && (
-                          <span className="block text-[10px] text-teal-700 px-1.5">
-                            প্রোগ্রাম ({calc.linkedByProgramLabel})
-                          </span>
-                        )}
                       </td>
-
-                      <td className="py-2 px-1.5">
+                      <td className="py-1.5 px-1">
                         <input
                           type="text"
                           value={row.partyName}
-                          aria-label="পার্টির নাম"
+                          aria-label="পার্টি"
                           placeholder="পার্টি"
                           onChange={(e) =>
                             updateRowField(row.id, "partyName", e.target.value)
                           }
-                          className="w-32 font-medium text-slate-900 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
+                          className="w-36 font-medium text-slate-900 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
                         />
                       </td>
-
-                      <td className="py-2 px-1.5">
+                      <td className="py-1.5 px-1">
                         <input
                           type="text"
                           value={row.construction}
@@ -804,8 +822,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                           className="w-20 font-mono text-slate-700 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
                         />
                       </td>
-
-                      <td className="py-2 px-1.5">
+                      <td className="py-1.5 px-1">
                         <input
                           type="text"
                           value={row.quality}
@@ -814,11 +831,10 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                           onChange={(e) =>
                             updateRowField(row.id, "quality", e.target.value)
                           }
-                          className="w-20 text-slate-700 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
+                          className="w-24 text-slate-700 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
                         />
                       </td>
-
-                      <td className="py-2 px-1.5">
+                      <td className="py-1.5 px-1">
                         <input
                           type="text"
                           value={row.bahar}
@@ -827,11 +843,10 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                           onChange={(e) =>
                             updateRowField(row.id, "bahar", e.target.value)
                           }
-                          className="w-14 font-mono tabular-nums text-slate-700 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
+                          className="w-16 font-mono tabular-nums text-slate-700 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
                         />
                       </td>
-
-                      <td className="py-2 px-1.5 text-right">
+                      <td className="py-1.5 px-1 text-right">
                         <input
                           type="text"
                           inputMode="decimal"
@@ -841,13 +856,10 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                           onChange={(e) =>
                             updateRowField(row.id, "lotYards", e.target.value)
                           }
-                          className={`w-24 text-right font-mono font-semibold tabular-nums bg-slate-50 border border-slate-200/80 focus:border-teal-600 focus:bg-white rounded px-2 py-1 focus:outline-none ${
-                            calc.isProgramMode ? "text-slate-400" : "text-slate-900"
-                          }`}
+                          className="w-24 text-right font-mono font-semibold tabular-nums text-slate-900 bg-slate-50 border border-slate-200/80 focus:border-teal-600 focus:bg-white rounded px-2 py-1 focus:outline-none"
                         />
                       </td>
-
-                      <td className="py-2 px-1.5">
+                      <td className="py-1.5 px-1">
                         <input
                           type="text"
                           value={row.greyParty}
@@ -856,100 +868,27 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                           onChange={(e) =>
                             updateRowField(row.id, "greyParty", e.target.value)
                           }
-                          className="w-32 text-slate-800 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
+                          className="w-36 text-slate-800 bg-transparent border border-transparent hover:border-slate-200 focus:border-teal-600 focus:bg-white rounded px-1.5 py-1 focus:outline-none"
                         />
                       </td>
-
-                      <td className="py-2 px-1.5">
-                        <input
-                          type="text"
-                          value={row.program}
-                          aria-label="প্রোগ্রাম সিরিয়াল কমা দিয়ে"
-                          placeholder="যেমন: 700, 720"
-                          onChange={(e) =>
-                            updateRowField(row.id, "program", e.target.value)
-                          }
-                          className="w-28 font-mono font-semibold tabular-nums text-teal-900 bg-teal-50/50 border border-teal-200/80 focus:border-teal-600 focus:bg-white rounded px-2 py-1 focus:outline-none placeholder:font-sans placeholder:font-normal placeholder:text-[11px] placeholder:text-slate-400"
-                        />
-                        {calc.isProgramMode && (
-                          <div className="mt-1 text-[10px] leading-snug text-teal-800 font-mono">
-                            <span className="font-semibold">
-                              প্রোগ্রাম মোট: {formatNumber(calc.targetLotYards)} গজ
-                            </span>
-                            {calc.lotBreakdown.length > 0 && (
-                              <span className="block text-slate-500">
-                                {calc.lotBreakdown
-                                  .map(
-                                    (b) =>
-                                      `${b.serialNumber}(${formatNumber(b.lotYards)})`
-                                  )
-                                  .join(" + ")}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-2 px-2 text-right font-mono tabular-nums">
-                        <span className="font-semibold text-slate-900">
-                          {formatNumber(calc.finishedYards)} গজ
-                        </span>
-                        {calc.colorBreakdown.length > 0 && (
-                          <span className="block mt-0.5 text-[10px] font-sans text-slate-500 max-w-[160px] ml-auto leading-snug">
-                            {calc.colorBreakdown
-                              .map((c) => `${c.colorName} ${formatNumber(c.yards)}`)
-                              .join(" · ")}
-                          </span>
-                        )}
-                      </td>
-
-                      <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap">
-                        {isOver ? (
-                          <div>
-                            <span className="font-bold text-red-700">
-                              +{formatNumber(Math.abs(calc.remainingYards))} গজ
-                            </span>
-                            <span className="block text-[10px] font-sans font-medium text-red-600">
-                              বেশি হয়েছে
-                            </span>
-                          </div>
-                        ) : isComplete ? (
-                          <div>
-                            <span className="font-bold text-emerald-700">0 গজ</span>
-                            <span className="block text-[10px] font-sans font-medium text-emerald-700">
-                              সম্পূর্ণ
-                            </span>
-                          </div>
-                        ) : (
-                          <div>
-                            <span className="font-bold text-amber-700">
-                              {formatNumber(calc.remainingYards)} গজ
-                            </span>
-                            <span className="block text-[10px] font-sans font-medium text-slate-500">
-                              বাকি আছে
-                            </span>
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-2 pl-1 pr-3 text-right">
+                      <td className="py-1.5 pl-1 pr-3 text-right">
                         <button
                           type="button"
                           onClick={() => handleDeleteRow(row.id)}
                           title="সারি মুছুন"
                           aria-label="সারি মুছুন"
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                          className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
+        </>
       )}
 
       {/* Dedicated Grey Upload Modal */}
@@ -970,7 +909,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                   গ্রে এন্ট্রি খাতার ছবি আপলোড করুন
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  তারিখ অটো-ফিল হবে এবং সিরিয়াল অনুযায়ী লট ও গ্রে ঘর আলাদা হয়ে যাবে।
+                  তারিখ অটো-ফিল হবে ও কনস্ট্রাকশন, লট ও গ্রে ঘর আলাদা হয়ে যাবে।
                 </p>
               </div>
               <button
@@ -1077,7 +1016,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
         </div>
       )}
 
-      {/* Confirmation Modal for Saving Grey Sheet */}
+      {/* Confirmation Modal */}
       {confirmSaveModal && (
         <div
           role="dialog"
