@@ -17,6 +17,7 @@ interface GreyImageModalProps {
   accessToken: string | null;
   onClose: () => void;
   onRequestChangePhoto?: () => void;
+  onReconnectDrive?: () => Promise<string | null>;
 }
 
 export const GreyImageModal: React.FC<GreyImageModalProps> = ({
@@ -26,10 +27,12 @@ export const GreyImageModal: React.FC<GreyImageModalProps> = ({
   accessToken,
   onClose,
   onRequestChangePhoto,
+  onReconnectDrive,
 }) => {
   const [activeIndex, setActiveIndex] = useState(0);
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isReconnecting, setIsReconnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -173,17 +176,37 @@ export const GreyImageModal: React.FC<GreyImageModalProps> = ({
                 <AlertCircle className="w-5 h-5" />
               </div>
               <p className="text-xs text-slate-700">{error}</p>
-              {isExternalLink && (
-                <a
-                  href={currentPhoto.photoUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Google Drive-এ খুলুন</span>
-                </a>
-              )}
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {onReconnectDrive && (
+                  <button
+                    type="button"
+                    disabled={isReconnecting}
+                    onClick={async () => {
+                      setIsReconnecting(true);
+                      try {
+                        await onReconnectDrive();
+                      } finally {
+                        setIsReconnecting(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    {isReconnecting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Drive সংযুক্ত করে দেখুন</span>
+                  </button>
+                )}
+                {isExternalLink && (
+                  <a
+                    href={currentPhoto.photoUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Google Drive-এ খুলুন</span>
+                  </a>
+                )}
+              </div>
             </div>
           ) : resolvedUrl ? (
             <img

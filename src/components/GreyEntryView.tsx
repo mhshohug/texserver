@@ -57,6 +57,7 @@ interface GreyEntryViewProps {
   ) => Promise<string>;
   onRefreshGreySheet: () => Promise<void>;
   onClearMessages: () => void;
+  onReconnectDrive?: () => Promise<string | null>;
 }
 
 type GreySubTab = "draft" | "sheet";
@@ -111,6 +112,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
   onUploadRowPhoto,
   onRefreshGreySheet,
   onClearMessages,
+  onReconnectDrive,
 }) => {
   const [subTab, setSubTab] = useState<GreySubTab>(
     draftPage && draftPage.rows.length > 0 ? "draft" : "sheet"
@@ -549,13 +551,13 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
             )}
           </div>
 
-          <div className="grid grid-cols-3 sm:flex items-center gap-2">
+          <div className="grid grid-cols-3 sm:flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={handleAddEmptyRow}
-              className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg whitespace-nowrap cursor-pointer"
+              className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg whitespace-nowrap cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>সারি যোগ</span>
             </button>
 
@@ -563,9 +565,9 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
               type="button"
               onClick={handleDownloadCsv}
               disabled={activeRows.length === 0}
-              className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40"
+              className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40"
             >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>CSV</span>
             </button>
 
@@ -581,7 +583,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                   }
                 }}
                 disabled={!draftPage || draftPage.rows.length === 0}
-                className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40"
+                className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>শিটে সেভ</span>
@@ -596,7 +598,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                   })
                 }
                 disabled={!hasUnsavedSheetEdits}
-                className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40"
+                className="min-h-[38px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-2 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-40"
               >
                 <Save className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>সেভ করুন</span>
@@ -615,7 +617,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="তারিখ, সিরিয়াল (720), পার্টি বা গ্রে ঘর খুঁজুন..."
-            className="w-full min-h-[40px] sm:min-h-0 pl-9 pr-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600"
+            className="w-full min-h-[40px] sm:min-h-0 pl-9 pr-3 py-1.5 text-base sm:text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600"
           />
         </div>
       </div>
@@ -1187,6 +1189,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
         photos={viewerPhotos}
         accessToken={accessToken}
         onClose={() => setViewerRow(null)}
+        onReconnectDrive={onReconnectDrive}
         onRequestChangePhoto={
           viewerRow
             ? () => {

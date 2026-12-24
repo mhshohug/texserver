@@ -395,13 +395,13 @@ export function computeAllSheetGreyBalances(
         savedProgramValue: programSerials.join(", "),
         activeSerials,
         lotBreakdown: [],
-        matchedGreyRows: [],
+        matchedGreyRows,
         targetLotYards: 0,
         usedBeforeYards: 0,
         availableBeforeThisEntry: 0,
         remainingAfterThisEntry: 0,
         consumedBySerial: new Map(),
-        greyParties: [],
+        greyParties: Array.from(greyPartySet),
         photos,
       });
       continue;

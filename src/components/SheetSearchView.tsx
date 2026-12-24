@@ -53,6 +53,7 @@ interface SheetSearchViewProps {
   ) => void;
   onSaveEntryProgram: (assignment: ProgramAssignment) => Promise<void>;
   onUploadGreyRowPhoto?: (row: GreyEntryRow, file: File) => Promise<void>;
+  onReconnectDrive?: () => Promise<string | null>;
 }
 
 export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
@@ -69,6 +70,7 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
   onRequestDeleteRecords,
   onSaveEntryProgram,
   onUploadGreyRowPhoto,
+  onReconnectDrive,
 }) => {
   const [query, setQuery] = useState("");
   const [searchMode, setSearchMode] = useState<SearchFieldMode>("all");
@@ -273,7 +275,7 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
   );
 
   return (
-    <div className="space-y-5">
+    <div className="w-full min-w-0 space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 font-display">
@@ -662,6 +664,9 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                             setPhotoViewer({
                               title: `${group.partyName}${group.serialNumber ? ` · সিরিয়াল ${group.serialNumber}` : ""}`,
                               photos: greyBal.photos,
+                              targetRow:
+                                greyBal.matchedGreyRows.find((r) => Boolean(r.photoUrl)) ||
+                                greyBal.matchedGreyRows[0],
                             })
                           }
                           className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-teal-900 bg-white hover:bg-teal-50 border border-teal-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
@@ -720,49 +725,43 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                   {/* Full Grey Entry Details per Linked Lot */}
                   {greyBal.matchedGreyRows.length > 0 && (
                     <div className="pt-2 border-t border-teal-100/80 space-y-1.5">
+                      <p className="text-[11px] font-semibold text-teal-900">
+                        গ্রে এন্ট্রির বিস্তারিত ও প্রোগ্রামের ছবি:
+                      </p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                         {greyBal.matchedGreyRows.map((gr) => (
                           <div
                             key={gr.id}
-                            className="bg-white/90 border border-teal-200/70 rounded-lg px-2.5 py-2 text-[11px] flex items-start justify-between gap-2"
+                            className="bg-white/95 border border-teal-200/70 rounded-lg px-2.5 py-2 text-[11px] flex items-start justify-between gap-2"
                           >
-                            <div className="min-w-0 space-y-0.5">
+                            <div className="min-w-0 space-y-1">
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span className="font-mono font-bold text-teal-950">
-                                  সিরিয়াল {gr.serialNumber || "—"}
+                                  সিরিয়াল: {gr.serialNumber || "—"}
                                 </span>
                                 <span className="font-mono font-bold text-slate-900 tabular-nums">
-                                  {formatNumber(gr.lotYards, digitMode)} গজ
+                                  লট: {formatNumber(gr.lotYards, digitMode)} গজ
                                 </span>
                                 {gr.date && (
                                   <span className="font-mono text-slate-500">
-                                    ({gr.date})
+                                    · গ্রে তারিখ: {gr.date}
                                   </span>
                                 )}
                               </div>
 
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-600">
-                                {gr.partyName && (
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-600">
+                                <span>
+                                  পার্টি:{" "}
                                   <span className="font-medium text-slate-800">
-                                    পার্টি: {gr.partyName}
+                                    {gr.partyName || "—"}
                                   </span>
-                                )}
-                                {gr.construction && (
-                                  <span className="font-mono">
-                                    · কনস্ট্রাকশন: {gr.construction}
-                                  </span>
-                                )}
-                                {gr.quality && (
-                                  <span>· কোয়ালিটি: {gr.quality}</span>
-                                )}
-                                {gr.bahar && (
-                                  <span className="font-mono">
-                                    · বহর: {gr.bahar}
-                                  </span>
-                                )}
-                                {gr.greyParty && (
-                                  <span>· গ্রে ঘর: {gr.greyParty}</span>
-                                )}
+                                </span>
+                                <span className="font-mono">
+                                  কনস্ট্রাকশন: {gr.construction || "—"}
+                                </span>
+                                <span>কোয়ালিটি: {gr.quality || "—"}</span>
+                                <span className="font-mono">বহর: {gr.bahar || "—"}</span>
+                                <span>গ্রে ঘর: {gr.greyParty || "—"}</span>
                               </div>
                             </div>
 
@@ -784,10 +783,10 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                                       targetRow: gr,
                                     })
                                   }
-                                  className="min-h-[30px] inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md cursor-pointer"
+                                  className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md cursor-pointer whitespace-nowrap"
                                 >
-                                  <ImageIcon className="w-3 h-3" aria-hidden="true" />
-                                  <span>ছবি</span>
+                                  <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>ছবি দেখুন</span>
                                 </button>
                               ) : (
                                 onUploadGreyRowPhoto && (
@@ -797,9 +796,9 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                                       setRowPhotoError(null);
                                       setPhotoUploadRow(gr);
                                     }}
-                                    className="min-h-[30px] inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-900 border border-slate-200 rounded-md cursor-pointer"
+                                    className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-900 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
                                   >
-                                    <Camera className="w-3 h-3" aria-hidden="true" />
+                                    <Camera className="w-3.5 h-3.5" aria-hidden="true" />
                                     <span>+ ছবি</span>
                                   </button>
                                 )
@@ -899,6 +898,7 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
         photos={photoViewer?.photos || []}
         accessToken={accessToken}
         onClose={() => setPhotoViewer(null)}
+        onReconnectDrive={onReconnectDrive}
         onRequestChangePhoto={
           photoViewer?.targetRow && onUploadGreyRowPhoto
             ? () => {

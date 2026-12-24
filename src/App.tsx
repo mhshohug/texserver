@@ -464,28 +464,32 @@ export default function App() {
           // Ignore
         }
 
-        const [records, remoteGlossary] = await Promise.all([
-          fetchLedgerRecordsFromSheet(accessToken, sheet.spreadsheetId),
-          fetchGlossaryFromSheet(accessToken, sheet.spreadsheetId),
-        ]);
+        const [recordsRes, glossaryRes, greyRes, progRes] =
+          await Promise.allSettled([
+            fetchLedgerRecordsFromSheet(accessToken, sheet.spreadsheetId),
+            fetchGlossaryFromSheet(accessToken, sheet.spreadsheetId),
+            fetchGreyRowsFromSheet(accessToken, sheet.spreadsheetId),
+            fetchProgramAssignmentsFromSheet(accessToken, sheet.spreadsheetId),
+          ]);
+
+        if (recordsRes.status === "rejected") {
+          throw recordsRes.reason;
+        }
+        const records = recordsRes.value;
+        const remoteGlossary =
+          glossaryRes.status === "fulfilled" ? glossaryRes.value : null;
 
         setSheetRecords(records);
         setPages((prev) =>
           prev.map((p) => applyCarryForwardSerialsToPage(p, records, prev))
         );
 
-        // Non-blocking background load for separate গ্রে এন্ট্রি & প্রোগ্রাম tabs
-        Promise.all([
-          fetchGreyRowsFromSheet(accessToken, sheet.spreadsheetId),
-          fetchProgramAssignmentsFromSheet(accessToken, sheet.spreadsheetId),
-        ])
-          .then(([greyRows, progList]) => {
-            setSavedGreyRows(greyRows);
-            setProgramAssignments(progList);
-          })
-          .catch(() => {
-            // Do not disturb existing workspace if grey tabs aren't accessible yet
-          });
+        if (greyRes.status === "fulfilled") {
+          setSavedGreyRows(greyRes.value);
+        }
+        if (progRes.status === "fulfilled") {
+          setProgramAssignments(progRes.value);
+        }
 
         if (remoteGlossary) {
           setGlossary((prev) => {
@@ -1990,6 +1994,7 @@ export default function App() {
             greySheetError={greySheetError}
             greySuccessMsg={greySuccessMsg}
             onUpdateDraftPage={setGreyDraftPage}
+            onReconnectDrive={handleReconnectSheet}
             onClearMessages={() => {
               setGreySheetError(null);
               setGreySuccessMsg(null);
@@ -2134,6 +2139,7 @@ export default function App() {
             onRefresh={handleRefreshSheet}
             onRequestUpgradeSheet={handleRequestUpgradeSheet}
             onRequestDeleteRecords={handleRequestDeleteRecords}
+            onReconnectDrive={handleReconnectSheet}
             onSaveEntryProgram={async (assignment) => {
               if (!user) {
                 setNeedsAuth(true);
