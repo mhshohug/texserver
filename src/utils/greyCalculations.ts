@@ -62,6 +62,57 @@ export function parseSerialList(input: string | undefined): string[] {
   return Array.from(new Set(parts));
 }
 
+export function compareSerialStrings(
+  rawA: string | undefined,
+  rawB: string | undefined
+): number {
+  const listA = parseSerialList(rawA);
+  const listB = parseSerialList(rawB);
+  const a = listA[0] || "";
+  const b = listB[0] || "";
+
+  if (!a && !b) return 0;
+  if (!a) return 1;
+  if (!b) return -1;
+
+  const numMatchA = a.match(/^(\d+)/);
+  const numMatchB = b.match(/^(\d+)/);
+
+  if (numMatchA && numMatchB) {
+    const numA = Number(numMatchA[1]);
+    const numB = Number(numMatchB[1]);
+    if (Number.isFinite(numA) && Number.isFinite(numB) && numA !== numB) {
+      return numA - numB;
+    }
+  } else if (numMatchA) {
+    return -1;
+  } else if (numMatchB) {
+    return 1;
+  }
+
+  return a.localeCompare(b, "en", { numeric: true, sensitivity: "base" });
+}
+
+export function sortGreyRowsBySerial(rows: GreyEntryRow[]): GreyEntryRow[] {
+  return [...rows].sort((a, b) => {
+    const serialCmp = compareSerialStrings(a.serialNumber, b.serialNumber);
+    if (serialCmp !== 0) return serialCmp;
+
+    const dateA = parseLedgerDateValue(normalizeDateDigits(a.date || ""));
+    const dateB = parseLedgerDateValue(normalizeDateDigits(b.date || ""));
+    if (dateA !== null && dateB !== null && dateA !== dateB) {
+      return dateA - dateB;
+    }
+    if (dateA !== null && dateB === null) return -1;
+    if (dateA === null && dateB !== null) return 1;
+
+    const partyCmp = (a.partyName || "").localeCompare(b.partyName || "", "bn");
+    if (partyCmp !== 0) return partyCmp;
+
+    return 0;
+  });
+}
+
 export function normalizeGreyConstruction(input: string | undefined): string {
   const clean = toEnglishDigits(input || "").trim();
   if (!clean) return "";
@@ -77,46 +128,48 @@ export function normalizeAnalyzedGreyRows(
   let lastDate = "";
   let lastGreyParty = "";
 
-  return rawRows
-    .map((row): GreyEntryRow => {
-      const parsedDate = normalizeGreyDate(row.date);
-      if (parsedDate) {
-        lastDate = parsedDate;
-      }
+  return sortGreyRowsBySerial(
+    rawRows
+      .map((row): GreyEntryRow => {
+        const parsedDate = normalizeGreyDate(row.date);
+        if (parsedDate) {
+          lastDate = parsedDate;
+        }
 
-      const rawGrey = (row.greyParty || "").trim();
-      let resolvedGrey = rawGrey;
-      if (isDittoToken(rawGrey)) {
-        resolvedGrey = lastGreyParty;
-      } else if (rawGrey) {
-        lastGreyParty = rawGrey;
-      }
+        const rawGrey = (row.greyParty || "").trim();
+        let resolvedGrey = rawGrey;
+        if (isDittoToken(rawGrey)) {
+          resolvedGrey = lastGreyParty;
+        } else if (rawGrey) {
+          lastGreyParty = rawGrey;
+        }
 
-      const lotNum =
-        typeof row.lotYards === "number" && Number.isFinite(row.lotYards)
-          ? Math.max(0, row.lotYards)
-          : parseFlexNumber(String(row.lotYards ?? "")) ?? 0;
+        const lotNum =
+          typeof row.lotYards === "number" && Number.isFinite(row.lotYards)
+            ? Math.max(0, row.lotYards)
+            : parseFlexNumber(String(row.lotYards ?? "")) ?? 0;
 
-      return {
-        id: createGreyId("grow"),
-        date: parsedDate || lastDate,
-        serialNumber: formatCleanSerial(row.serialNumber),
-        partyName: (row.partyName || "").trim(),
-        construction: normalizeGreyConstruction(row.construction),
-        quality: (row.quality || "").trim(),
-        bahar: toEnglishDigits(row.bahar || "").trim(),
-        lotYards: lotNum,
-        greyParty: resolvedGrey,
-        program: "",
-      };
-    })
-    .filter(
-      (r) =>
-        r.serialNumber ||
-        r.partyName ||
-        r.lotYards > 0 ||
-        r.greyParty
-    );
+        return {
+          id: createGreyId("grow"),
+          date: parsedDate || lastDate,
+          serialNumber: formatCleanSerial(row.serialNumber),
+          partyName: (row.partyName || "").trim(),
+          construction: normalizeGreyConstruction(row.construction),
+          quality: (row.quality || "").trim(),
+          bahar: toEnglishDigits(row.bahar || "").trim(),
+          lotYards: lotNum,
+          greyParty: resolvedGrey,
+          program: "",
+        };
+      })
+      .filter(
+        (r) =>
+          r.serialNumber ||
+          r.partyName ||
+          r.lotYards > 0 ||
+          r.greyParty
+      )
+  );
 }
 
 export function normalizeGreyRowsList(rows: GreyEntryRow[]): GreyEntryRow[] {
@@ -412,6 +465,7 @@ export function computeAllSheetGreyBalances(
       }
     }
 
+    const sortedMatchedGreyRows = sortGreyRowsBySerial(matchedGreyRows);
     const hasGreyMatch = lotBreakdown.length > 0;
     const targetLotYards = lotBreakdown.reduce((acc, b) => acc + b.lotYards, 0);
 
@@ -423,7 +477,7 @@ export function computeAllSheetGreyBalances(
         savedProgramValue: programSerials.join(", "),
         activeSerials,
         lotBreakdown: [],
-        matchedGreyRows,
+        matchedGreyRows: sortedMatchedGreyRows,
         targetLotYards: 0,
         usedBeforeYards: 0,
         availableBeforeThisEntry: 0,
@@ -478,7 +532,7 @@ export function computeAllSheetGreyBalances(
       savedProgramValue: programSerials.join(", "),
       activeSerials,
       lotBreakdown,
-      matchedGreyRows,
+      matchedGreyRows: sortedMatchedGreyRows,
       targetLotYards,
       usedBeforeYards,
       availableBeforeThisEntry,
@@ -562,7 +616,7 @@ export function buildGreyCsvContent(rows: GreyEntryRow[]): string {
   ];
 
   const csvRows = [header];
-  for (const r of rows) {
+  for (const r of sortGreyRowsBySerial(rows)) {
     csvRows.push([
       r.date,
       r.serialNumber,

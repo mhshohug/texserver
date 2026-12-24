@@ -29,6 +29,7 @@ import {
   toEnglishDigits,
 } from "../utils/bengaliNumbers";
 import {
+  compareSerialStrings,
   computeAllSheetGreyBalances,
   type GreyPhotoItem,
 } from "../utils/greyCalculations";
@@ -262,7 +263,14 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
       }
     }
 
-    return Array.from(map.values());
+    return Array.from(map.values()).sort((a, b) => {
+      const serialCmp = compareSerialStrings(a.serialNumber, b.serialNumber);
+      if (serialCmp !== 0) return serialCmp;
+      const dateA = parseLedgerDateValue(normalizeDateDigits(a.date || "")) ?? 0;
+      const dateB = parseLedgerDateValue(normalizeDateDigits(b.date || "")) ?? 0;
+      if (dateA !== dateB) return dateA - dateB;
+      return (a.partyName || "").localeCompare(b.partyName || "", "bn");
+    });
   }, [filteredRecords]);
 
   const grandTotalYards = useMemo(

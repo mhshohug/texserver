@@ -13,6 +13,7 @@ import {
   normalizeGreyConstruction,
   normalizeGreyDate,
   parseSerialList,
+  sortGreyRowsBySerial,
 } from "../utils/greyCalculations";
 import {
   InsufficientScopeError,
@@ -180,6 +181,160 @@ function sanitizeSheetPhotoValue(url: string | undefined): string {
   return val;
 }
 
+function extractUrlFromSheetCell(cellValue: string | undefined): string | undefined {
+  const raw = (cellValue || "").trim();
+  if (!raw) return undefined;
+
+  // Extract URL from =HYPERLINK("url","দেখুন") or =HYPERLINK('url','দেখুন')
+  const hlMatch = raw.match(/^\s*=\s*HYPERLINK\s*\(\s*["']([^"']+)["']/i);
+  if (hlMatch && hlMatch[1]) {
+    const extracted = hlMatch[1].trim();
+    return extracted || undefined;
+  }
+
+  if (raw.startsWith("http://") || raw.startsWith("https://")) {
+    return raw;
+  }
+
+  return undefined;
+}
+
+function formatSheetPhotoFormula(url: string | undefined): string {
+  const cleanUrl = sanitizeSheetPhotoValue(extractUrlFromSheetCell(url) || url);
+  if (!cleanUrl) return "";
+  const escaped = cleanUrl.replace(/"/g, '""');
+  return `=HYPERLINK("${escaped}","দেখুন")`;
+}
+
+const GREY_COLUMN_WIDTHS_PX = [
+  95,  // A: তারিখ
+  105, // B: সিরিয়াল নাম্বার
+  160, // C: পার্টি
+  100, // D: কনস্ট্রাকশন
+  100, // E: কোয়ালিটি
+  70,  // F: বহর
+  100, // G: লট (গজ)
+  150, // H: গ্রে ঘর
+  120, // I: প্রোগ্রাম (সিরিয়াল)
+  195, // J: সংরক্ষণের সময়
+  215, // K: এন্ট্রি আইডি
+  90,  // L: ছবি
+  115, // M: গ্রে পাতার ছবি
+];
+
+async function applyGreySheetFormatting(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<void> {
+  try {
+    const metaRes = await greyGoogleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(sheetId,title)`,
+      accessToken
+    );
+    if (!metaRes.ok) return;
+    const meta = (await metaRes.json()) as {
+      sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>;
+    };
+    const greySheet = (meta.sheets || []).find(
+      (s) => s.properties?.title === GREY_TAB
+    );
+    const sheetId = greySheet?.properties?.sheetId;
+    if (typeof sheetId !== "number") return;
+
+    const requests: Array<Record<string, unknown>> = [
+      // Clip text in columns A:M so NO text ever overflows into neighboring cells
+      {
+        repeatCell: {
+          range: {
+            sheetId,
+            startRowIndex: 0,
+            startColumnIndex: 0,
+            endColumnIndex: GREY_COLUMN_WIDTHS_PX.length,
+          },
+          cell: {
+            userEnteredFormat: {
+              wrapStrategy: "CLIP",
+              verticalAlignment: "MIDDLE",
+            },
+          },
+          fields:
+            "userEnteredFormat.wrapStrategy,userEnteredFormat.verticalAlignment",
+        },
+      },
+      // Center-align the clickable "দেখুন" buttons in columns L & M
+      {
+        repeatCell: {
+          range: {
+            sheetId,
+            startRowIndex: 1,
+            startColumnIndex: 11,
+            endColumnIndex: 13,
+          },
+          cell: {
+            userEnteredFormat: {
+              horizontalAlignment: "CENTER",
+              wrapStrategy: "CLIP",
+            },
+          },
+          fields:
+            "userEnteredFormat.horizontalAlignment,userEnteredFormat.wrapStrategy",
+        },
+      },
+      // Apply clean column widths so timestamps, entry IDs, and links stay neat
+      ...GREY_COLUMN_WIDTHS_PX.map((pixelSize, idx) => ({
+        updateDimensionProperties: {
+          range: {
+            sheetId,
+            dimension: "COLUMNS",
+            startIndex: idx,
+            endIndex: idx + 1,
+          },
+          properties: { pixelSize },
+          fields: "pixelSize",
+        },
+      })),
+    ];
+
+    await greyGoogleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+      accessToken,
+      {
+        method: "POST",
+        body: JSON.stringify({ requests }),
+      }
+    );
+  } catch {
+    // Non-fatal formatting failure should never block reading/saving data
+  }
+}
+
+function buildGreySheetMatrix(
+  rows: GreyEntryRow[],
+  fallbackIso: string,
+  defaultEntryId = "manual"
+): Array<Array<string | number>> {
+  const sorted = sortGreyRowsBySerial(
+    rows.filter(
+      (r) => r.serialNumber.trim() || r.partyName.trim() || r.lotYards > 0
+    )
+  );
+  return sorted.map((r) => [
+    normalizeGreyDate(r.date),
+    parseSerialList(r.serialNumber).join(", ") || formatCleanSerial(r.serialNumber),
+    r.partyName.trim(),
+    normalizeGreyConstruction(r.construction),
+    r.quality.trim(),
+    toEnglishDigits(r.bahar || "").trim(),
+    Number.isFinite(r.lotYards) ? r.lotYards : 0,
+    r.greyParty.trim(),
+    parseSerialList(r.program).join(", "),
+    r.savedAt || fallbackIso,
+    r.entryId || defaultEntryId,
+    formatSheetPhotoFormula(r.photoUrl),
+    formatSheetPhotoFormula(r.sheetImageUrl),
+  ]);
+}
+
 export async function appendGreyPageToSheet(
   accessToken: string,
   spreadsheetId: string,
@@ -188,71 +343,91 @@ export async function appendGreyPageToSheet(
   await ensureGreyTabAndHeaders(accessToken, spreadsheetId);
   const savedAt = new Date().toISOString();
 
-  const rows: Array<Array<string | number>> = page.rows
+  const newRows: GreyEntryRow[] = page.rows
     .filter(
       (r) => r.serialNumber.trim() || r.partyName.trim() || r.lotYards > 0
     )
-    .map((r) => [
-      normalizeGreyDate(r.date),
-      parseSerialList(r.serialNumber).join(", ") || formatCleanSerial(r.serialNumber),
-      r.partyName.trim(),
-      normalizeGreyConstruction(r.construction),
-      r.quality.trim(),
-      toEnglishDigits(r.bahar || "").trim(),
-      Number.isFinite(r.lotYards) ? r.lotYards : 0,
-      r.greyParty.trim(),
-      parseSerialList(r.program).join(", "),
+    .map((r) => ({
+      ...r,
       savedAt,
-      page.id,
-      sanitizeSheetPhotoValue(r.photoUrl),
-      sanitizeSheetPhotoValue(r.sheetImageUrl),
-    ]);
+      entryId: page.id,
+    }));
 
-  if (rows.length === 0) return 0;
+  if (newRows.length === 0) return 0;
 
-  const appendRes = await greyGoogleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GREY_TAB}!A:M`
-    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+  // Merge with existing rows (without an extra intermediate write) so the entire
+  // Google Sheet stays sorted ascending by serial number (smallest at top, largest at bottom).
+  const existingRows = await fetchGreyRowsFromSheetInternal(
     accessToken,
-    {
-      method: "POST",
-      body: JSON.stringify({ values: rows }),
-    }
+    spreadsheetId,
+    false
   );
-
-  if (!appendRes.ok) {
-    const errText = await appendRes.text();
-    throw new Error(`গ্রে এন্ট্রি Google Sheet-এ সেভ করা যায়নি: ${errText}`);
-  }
-
-  return rows.length;
+  await overwriteGreyRowsInSheet(accessToken, spreadsheetId, [
+    ...existingRows,
+    ...newRows,
+  ]);
+  return newRows.length;
 }
 
-export async function fetchGreyRowsFromSheet(
+async function fetchGreyRowsFromSheetInternal(
   accessToken: string,
-  spreadsheetId: string
+  spreadsheetId: string,
+  autoSyncSheet: boolean
 ): Promise<GreyEntryRow[]> {
   await ensureGreyTabAndHeaders(accessToken, spreadsheetId);
 
-  const res = await greyGoogleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GREY_TAB}!A2:M`
-    )}`,
-    accessToken
-  );
+  const [res, photoRes] = await Promise.all([
+    greyGoogleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+        `${GREY_TAB}!A2:K`
+      )}`,
+      accessToken
+    ),
+    greyGoogleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+        `${GREY_TAB}!L2:M`
+      )}?valueRenderOption=FORMULA`,
+      accessToken
+    ),
+  ]);
   if (!res.ok) {
     throw new Error("গ্রে এন্ট্রি তালিকা Google Sheet থেকে আনা যায়নি।");
   }
 
   const data = (await res.json()) as { values?: string[][] };
   const rawRows = data.values || [];
+  const photoData = photoRes.ok
+    ? ((await photoRes.json()) as { values?: string[][] })
+    : { values: [] };
+  const rawPhotoRows = photoData.values || [];
+
+  // Auto-upgrade any legacy raw URLs in L2:M into clean =HYPERLINK("url","দেখুন") cells
+  let needsLinkUpgrade = false;
+  const upgradedPhotoMatrix: string[][] = rawRows.map((_, idx) => {
+    const pCells = rawPhotoRows[idx] || [];
+    const rawL = (pCells[0] || "").trim();
+    const rawM = (pCells[1] || "").trim();
+    const cleanL = extractUrlFromSheetCell(rawL);
+    const cleanM = extractUrlFromSheetCell(rawM);
+
+    const isRawL = Boolean(rawL && !/^=\s*HYPERLINK\s*\(/i.test(rawL) && cleanL);
+    const isRawM = Boolean(rawM && !/^=\s*HYPERLINK\s*\(/i.test(rawM) && cleanM);
+    if (isRawL || isRawM) {
+      needsLinkUpgrade = true;
+    }
+
+    return [
+      cleanL ? formatSheetPhotoFormula(cleanL) : rawL,
+      cleanM ? formatSheetPhotoFormula(cleanM) : rawM,
+    ];
+  });
 
   let lastDate = "";
-  return rawRows
+  const parsedRows = rawRows
     .map((cells, idx): GreyEntryRow => {
       const dateVal = normalizeGreyDate(cells[0] || "");
       if (dateVal) lastDate = dateVal;
+      const pCells = rawPhotoRows[idx] || [];
       return {
         id: createGreyId(`sheet_${idx + 2}`),
         rowIndex: idx + 2,
@@ -269,11 +444,67 @@ export async function fetchGreyRowsFromSheet(
         program: parseSerialList(cells[8] || "").join(", "),
         savedAt: cells[9] || "",
         entryId: cells[10] || "",
-        photoUrl: (cells[11] || "").trim() || undefined,
-        sheetImageUrl: (cells[12] || "").trim() || undefined,
+        photoUrl: extractUrlFromSheetCell(pCells[0]),
+        sheetImageUrl: extractUrlFromSheetCell(pCells[1]),
       };
     })
     .filter((r) => r.serialNumber || r.partyName || r.lotYards > 0);
+
+  const sortedRows = sortGreyRowsBySerial(parsedRows);
+  const needsSerialSort =
+    parsedRows.length > 1 &&
+    sortedRows.some((row, idx) => row.id !== parsedRows[idx].id);
+
+  if (autoSyncSheet && needsSerialSort && sortedRows.length > 0) {
+    const nowIso = new Date().toISOString();
+    const matrix = buildGreySheetMatrix(sortedRows, nowIso, "manual");
+    await greyGoogleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+        `${GREY_TAB}!A2:M`
+      )}:clear`,
+      accessToken,
+      { method: "POST" }
+    ).catch(() => {});
+    const putRes = await greyGoogleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+        `${GREY_TAB}!A2:M${matrix.length + 1}`
+      )}?valueInputOption=USER_ENTERED`,
+      accessToken,
+      {
+        method: "PUT",
+        body: JSON.stringify({ values: matrix }),
+      }
+    ).catch(() => null);
+    if (putRes && putRes.ok) {
+      await applyGreySheetFormatting(accessToken, spreadsheetId);
+      return sortedRows.map((row, idx) => ({
+        ...row,
+        rowIndex: idx + 2,
+      }));
+    }
+  } else if (autoSyncSheet && needsLinkUpgrade && upgradedPhotoMatrix.length > 0) {
+    const endRow = upgradedPhotoMatrix.length + 1;
+    await greyGoogleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+        `${GREY_TAB}!L2:M${endRow}`
+      )}?valueInputOption=USER_ENTERED`,
+      accessToken,
+      {
+        method: "PUT",
+        body: JSON.stringify({ values: upgradedPhotoMatrix }),
+      }
+    ).catch(() => {});
+    await applyGreySheetFormatting(accessToken, spreadsheetId);
+  }
+
+  return sortedRows;
+}
+
+export async function fetchGreyRowsFromSheet(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<GreyEntryRow[]> {
+  return fetchGreyRowsFromSheetInternal(accessToken, spreadsheetId, true);
 }
 
 export async function overwriteGreyRowsInSheet(
@@ -292,25 +523,7 @@ export async function overwriteGreyRowsInSheet(
   );
 
   const nowIso = new Date().toISOString();
-  const matrix: Array<Array<string | number>> = rows
-    .filter(
-      (r) => r.serialNumber.trim() || r.partyName.trim() || r.lotYards > 0
-    )
-    .map((r) => [
-      normalizeGreyDate(r.date),
-      parseSerialList(r.serialNumber).join(", ") || formatCleanSerial(r.serialNumber),
-      r.partyName.trim(),
-      normalizeGreyConstruction(r.construction),
-      r.quality.trim(),
-      toEnglishDigits(r.bahar || "").trim(),
-      Number.isFinite(r.lotYards) ? r.lotYards : 0,
-      r.greyParty.trim(),
-      parseSerialList(r.program).join(", "),
-      r.savedAt || nowIso,
-      r.entryId || "manual",
-      sanitizeSheetPhotoValue(r.photoUrl),
-      sanitizeSheetPhotoValue(r.sheetImageUrl),
-    ]);
+  const matrix = buildGreySheetMatrix(rows, nowIso, "manual");
 
   if (matrix.length === 0) return 0;
 
@@ -330,6 +543,7 @@ export async function overwriteGreyRowsInSheet(
     throw new Error(`গ্রে এন্ট্রি আপডেট করা যায়নি: ${errText}`);
   }
 
+  await applyGreySheetFormatting(accessToken, spreadsheetId);
   return matrix.length;
 }
 
@@ -348,13 +562,14 @@ export async function updateGreyRowPhotoInSheet(
     {
       method: "PUT",
       body: JSON.stringify({
-        values: [[sanitizeSheetPhotoValue(photoUrl)]],
+        values: [[formatSheetPhotoFormula(photoUrl)]],
       }),
     }
   );
   if (!res.ok) {
     throw new Error("ছবির লিংক Google Sheet-এ সেভ করা যায়নি।");
   }
+  await applyGreySheetFormatting(accessToken, spreadsheetId);
 }
 
 export async function fetchProgramAssignmentsFromSheet(

@@ -39,6 +39,7 @@ import {
   normalizeGreyConstruction,
   normalizeGreyDate,
   parseSerialList,
+  sortGreyRowsBySerial,
   type GreyPhotoItem,
 } from "../utils/greyCalculations";
 import { GreyImageModal } from "./GreyImageModal";
@@ -358,23 +359,27 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
       if (confirmSaveModal.mode === "draft" && draftPage) {
         await onSaveDraftToSheet({
           ...draftPage,
-          rows: draftPage.rows.map((r) => ({
-            ...r,
-            date: normalizeGreyDate(r.date),
-            serialNumber: parseSerialList(r.serialNumber).join(", "),
-            construction: normalizeGreyConstruction(r.construction),
-          })),
+          rows: sortGreyRowsBySerial(
+            draftPage.rows.map((r) => ({
+              ...r,
+              date: normalizeGreyDate(r.date),
+              serialNumber: parseSerialList(r.serialNumber).join(", "),
+              construction: normalizeGreyConstruction(r.construction),
+            }))
+          ),
         });
         setEditableSheetRows(null);
         setSubTab("sheet");
       } else if (confirmSaveModal.mode === "sheet") {
         await onSaveEditedSheetRows(
-          currentSheetRows.map((r) => ({
-            ...r,
-            date: normalizeGreyDate(r.date),
-            serialNumber: parseSerialList(r.serialNumber).join(", "),
-            construction: normalizeGreyConstruction(r.construction),
-          }))
+          sortGreyRowsBySerial(
+            currentSheetRows.map((r) => ({
+              ...r,
+              date: normalizeGreyDate(r.date),
+              serialNumber: parseSerialList(r.serialNumber).join(", "),
+              construction: normalizeGreyConstruction(r.construction),
+            }))
+          )
         );
         setEditableSheetRows(null);
       }
