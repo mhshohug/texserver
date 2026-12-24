@@ -10,13 +10,17 @@ import {
   FileSpreadsheet,
   Image as ImageIcon,
   Loader2,
+  Maximize2,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Trash2,
   Upload,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import type {
   AnalyzedGreyResponse,
@@ -119,6 +123,8 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [showPhoto, setShowPhoto] = useState(true);
+  const [draftPhotoZoom, setDraftPhotoZoom] = useState(1);
+  const [isViewingDraftScan, setIsViewingDraftScan] = useState(false);
 
   // Main register scan upload modal
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
@@ -206,6 +212,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
       onUpdateDraftPage(nextDraft);
       setSubTab("draft");
       setShowPhoto(true);
+      setDraftPhotoZoom(1);
       setUploadModalOpen(false);
     } catch (err: unknown) {
       setScanError(
@@ -634,10 +641,10 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
         </div>
       </div>
 
-      {/* Collapsible Scanned Page Preview */}
+      {/* Collapsible Scanned Page Preview with inner Zoom In/Out */}
       {subTab === "draft" && draftPage?.imageUrl && showPhoto && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
+        <div className="w-full min-w-0 bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-xs text-slate-600">
             <input
               type="text"
               value={draftPage.title}
@@ -645,15 +652,77 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
               onChange={(e) =>
                 onUpdateDraftPage({ ...draftPage, title: e.target.value })
               }
-              className="font-semibold text-slate-900 bg-transparent border-b border-transparent focus:border-teal-600 focus:outline-none flex-1 min-w-0 mr-2"
+              className="font-semibold text-slate-900 bg-transparent border-b border-transparent focus:border-teal-600 focus:outline-none flex-1 min-w-0"
             />
-            <span className="text-[11px] text-slate-500 shrink-0">স্ক্যান করা ছবি</span>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  setDraftPhotoZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))
+                }
+                disabled={draftPhotoZoom <= 1}
+                aria-label="ছবি ছোট করুন"
+                className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-md bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraftPhotoZoom(1)}
+                className="min-h-[30px] px-1.5 font-mono text-[11px] rounded-md bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                {Math.round(draftPhotoZoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setDraftPhotoZoom((z) => Math.min(4, Number((z + 0.5).toFixed(1))))
+                }
+                disabled={draftPhotoZoom >= 4}
+                aria-label="ছবি বড় করুন"
+                className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-md bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              {draftPhotoZoom > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setDraftPhotoZoom(1)}
+                  aria-label="রিসেট"
+                  className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-md bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsViewingDraftScan(true)}
+                aria-label="বড় করে দেখুন"
+                title="বড় করে দেখুন"
+                className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-md bg-teal-50 border border-teal-200 text-teal-800 hover:bg-teal-100 cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
-          <div className="p-2 bg-slate-100/70 max-h-[260px] overflow-auto flex justify-center">
+          <div
+            className={`relative w-full max-w-full p-2 bg-slate-100/70 max-h-[280px] overflow-auto overscroll-contain ${
+              draftPhotoZoom > 1 ? "block" : "flex justify-center"
+            }`}
+          >
             <img
               src={draftPage.imageUrl}
               alt={draftPage.title}
-              className="max-w-full h-auto rounded-lg border border-slate-200 object-contain"
+              style={
+                draftPhotoZoom > 1
+                  ? { width: `${draftPhotoZoom * 100}%`, maxWidth: "none" }
+                  : undefined
+              }
+              className={
+                draftPhotoZoom > 1
+                  ? "h-auto rounded-lg border border-slate-200 block"
+                  : "max-w-full h-auto rounded-lg border border-slate-200 object-contain"
+              }
             />
           </div>
         </div>
@@ -690,7 +759,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
             <span className="font-mono shrink-0 text-slate-500">{filteredRows.length} সারি</span>
           </div>
 
-          <div className="w-full max-w-full overflow-x-auto overscroll-x-contain touch-pan-x">
+          <div className="relative w-full max-w-full overflow-x-auto overscroll-x-contain touch-pan-x">
             <table className="w-full min-w-[1040px] text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-100 text-[11px] font-semibold text-slate-700 border-b border-slate-300">
@@ -724,9 +793,10 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                   <th className="py-2 px-2 text-center border-r border-slate-200 whitespace-nowrap">
                     প্রোগ্রাম ছবি
                   </th>
-                  <th className="py-2 px-1.5 w-9 text-center">
-                    <span className="sr-only">মুছুন</span>
-                  </th>
+                  <th
+                    aria-label="মুছুন"
+                    className="py-2 px-1.5 w-9 text-center"
+                  />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -1196,14 +1266,33 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
 
       {/* Instant Photo Lightbox Viewer */}
       <GreyImageModal
-        isOpen={Boolean(viewerRow)}
-        title="গ্রে এন্ট্রি — প্রোগ্রামের ছবি"
-        photos={viewerPhotos}
+        isOpen={Boolean(viewerRow) || Boolean(isViewingDraftScan && draftPage?.imageUrl)}
+        title={
+          isViewingDraftScan && draftPage?.imageUrl
+            ? draftPage.title || "স্ক্যান করা গ্রে খাতার ছবি"
+            : "গ্রে এন্ট্রি — প্রোগ্রামের ছবি"
+        }
+        photos={
+          isViewingDraftScan && draftPage?.imageUrl
+            ? [
+                {
+                  serialNumber: "স্ক্যান",
+                  greyParty: "",
+                  partyName: draftPage.title,
+                  photoUrl: draftPage.imageUrl,
+                  label: "গ্রে খাতার ছবি",
+                },
+              ]
+            : viewerPhotos
+        }
         accessToken={accessToken}
-        onClose={() => setViewerRow(null)}
+        onClose={() => {
+          setViewerRow(null);
+          setIsViewingDraftScan(false);
+        }}
         onReconnectDrive={onReconnectDrive}
         onRequestChangePhoto={
-          viewerRow
+          viewerRow && !isViewingDraftScan
             ? () => {
                 const target = viewerRow;
                 setViewerRow(null);

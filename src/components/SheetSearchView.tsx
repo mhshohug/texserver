@@ -86,6 +86,10 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
     targetRow?: GreyEntryRow;
   } | null>(null);
   const [photoUploadRow, setPhotoUploadRow] = useState<GreyEntryRow | null>(null);
+  const [unlinkedPhotoInfo, setUnlinkedPhotoInfo] = useState<{
+    partyName: string;
+    serialNumber: string;
+  } | null>(null);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [rowPhotoError, setRowPhotoError] = useState<string | null>(null);
   const rowFileRef = useRef<HTMLInputElement>(null);
@@ -463,41 +467,92 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
               key={group.key}
               className="bg-white border border-slate-200 rounded-2xl sm:rounded-xl overflow-hidden"
             >
-              <div className="px-4 sm:px-5 py-3.5 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="flex flex-wrap items-baseline gap-2">
-                    <h2 className="text-base font-bold text-slate-900 font-display">
-                      {group.partyName}
-                    </h2>
-                    {group.itemNote && (
-                      <span className="text-xs font-medium text-teal-800">
-                        ({group.itemNote})
+              <div className="px-4 sm:px-5 py-3.5 bg-slate-50/70 border-b border-slate-200 space-y-2.5">
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <h2 className="text-base font-bold text-slate-900 font-display">
+                        {group.partyName}
+                      </h2>
+                      {group.itemNote && (
+                        <span className="text-xs font-medium text-teal-800">
+                          ({group.itemNote})
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      তারিখ:{" "}
+                      <span className="font-mono font-medium text-slate-700">
+                        {group.date || "—"}
+                      </span>{" "}
+                      · সিরিয়াল:{" "}
+                      <span className="font-mono font-medium text-slate-700">
+                        {group.serialNumber || "—"}
                       </span>
-                    )}
+                      {group.serialAutoFilled && group.serialNumber && (
+                        <span className="ml-1 text-[10px] font-medium text-teal-700">
+                          (আগের তারিখ থেকে)
+                        </span>
+                      )}{" "}
+                      · কোয়ালিটি:{" "}
+                      <span className="font-mono font-medium text-slate-700">
+                        {group.quality || "—"}
+                      </span>
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    তারিখ:{" "}
-                    <span className="font-mono font-medium text-slate-700">
-                      {group.date || "—"}
-                    </span>{" "}
-                    · সিরিয়াল:{" "}
-                    <span className="font-mono font-medium text-slate-700">
-                      {group.serialNumber || "—"}
-                    </span>
-                    {group.serialAutoFilled && group.serialNumber && (
-                      <span className="ml-1 text-[10px] font-medium text-teal-700">
-                        (আগের তারিখ থেকে)
+
+                  {/* Always-visible far-right corner photo button */}
+                  {greyBal && greyBal.photos.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPhotoViewer({
+                          title: `${group.partyName}${group.serialNumber ? ` · সিরিয়াল ${group.serialNumber}` : ""}`,
+                          photos: greyBal.photos,
+                          targetRow:
+                            greyBal.matchedGreyRows.find((r) => Boolean(r.photoUrl)) ||
+                            greyBal.matchedGreyRows[0],
+                        })
+                      }
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5 text-teal-700 shrink-0" aria-hidden="true" />
+                      <span>
+                        ছবি দেখুন
+                        {greyBal.photos.length > 1 ? ` (${greyBal.photos.length})` : ""}
                       </span>
-                    )}{" "}
-                    · কোয়ালিটি:{" "}
-                    <span className="font-mono font-medium text-slate-700">
-                      {group.quality || "—"}
-                    </span>
-                  </p>
+                    </button>
+                  ) : greyBal && greyBal.matchedGreyRows.length > 0 && onUploadGreyRowPhoto ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRowPhotoError(null);
+                        setPhotoUploadRow(greyBal.matchedGreyRows[0]);
+                      }}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-teal-50 hover:text-teal-900 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>+ ছবি</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setUnlinkedPhotoInfo({
+                          partyName: group.partyName,
+                          serialNumber: group.serialNumber,
+                        })
+                      }
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white hover:bg-teal-50 hover:text-teal-900 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>ছবি</span>
+                    </button>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-3 shrink-0">
-                  <div className="text-right">
+                <div className="flex items-center justify-between sm:justify-end gap-3 pt-1 border-t border-slate-200/60">
+                  <div>
                     <span className="text-xs text-slate-500 block font-mono">
                       {formatPlainNumber(group.totalBundles, digitMode)} বান্ডিল
                       {group.totalCutPieces > 0
@@ -519,7 +574,7 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                     }
                     title="পুরো এন্ট্রি শিট থেকে মুছুন"
                     aria-label={`${group.partyName} পুরো এন্ট্রি শিট থেকে মুছুন`}
-                    className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl sm:rounded-lg transition-colors cursor-pointer"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl sm:rounded-lg transition-colors cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-4 h-4" aria-hidden="true" />
                     <span className="hidden sm:inline">শিট থেকে মুছুন</span>
@@ -1029,6 +1084,62 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                   e.target.value = "";
                 }}
               />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {unlinkedPhotoInfo && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          onClick={() => setUnlinkedPhotoInfo(null)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 font-display">
+                  ছবি এখনো যুক্ত হয়নি
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {unlinkedPhotoInfo.partyName}
+                  {unlinkedPhotoInfo.serialNumber
+                    ? ` · সিরিয়াল ${unlinkedPhotoInfo.serialNumber}`
+                    : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUnlinkedPhotoInfo(null)}
+                aria-label="বন্ধ করুন"
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-600 leading-relaxed">
+              <p>
+                এই এন্ট্রির সিরিয়ালের সাথে এখনো কোনো গ্রে এন্ট্রি লট Google Sheet-এ সেভ বা লিংক করা হয়নি।
+              </p>
+              <p>
+                ১. <span className="font-semibold text-slate-800">গ্রে এন্ট্রি</span> ট্যাবে নতুন স্ক্যান করা শিটটি থাকলে আগে <span className="font-semibold text-slate-800">“শিটে সেভ”</span> করুন এবং প্রয়োজনে শেষ কলামে প্রোগ্রামের ছবি যোগ করুন।
+              </p>
+              <p>
+                ২. এরপর এই কার্ডের <span className="font-semibold text-slate-800">“প্রোগ্রাম”</span> ঘরে গ্রে লটের সিরিয়াল লিখে <span className="font-semibold text-slate-800">“সেভ”</span> করলেই এখানে গ্রে-এর সব বিস্তারিত তথ্য চলে আসবে এবং এই <span className="font-semibold text-slate-800">“ছবি দেখুন”</span> বাটনে ক্লিক করে সরাসরি ছবি দেখতে পারবেন।
+              </p>
+              <div className="pt-2 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setUnlinkedPhotoInfo(null)}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+                >
+                  ঠিক আছে
+                </button>
+              </div>
             </div>
           </div>
         </div>

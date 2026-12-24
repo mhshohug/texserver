@@ -10,6 +10,8 @@
   html,
   body {
     overflow-x: clip;
+    overscroll-behavior-x: none;
+    width: 100%;
     max-width: 100%;
     -webkit-text-size-adjust: 100%;
   }
