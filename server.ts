@@ -14,14 +14,15 @@ app.use(express.json({ limit: "25mb" }));
 
 interface ModelConfig {
   id: "gemini-4-hydrogen" | "gemini-helium" | "gemini-3.5-flash-lite";
-  thinkingLevel: "high" | "medium";
+  thinkingLevel: "high" | "medium" | "low";
 }
 
 // Prioritized multimodal models supporting Interactions API + JSON schema
+// Balanced thinking levels deliver significantly faster OCR responses with high handwriting accuracy
 const MODEL_POOL: ModelConfig[] = [
-  { id: "gemini-4-hydrogen", thinkingLevel: "high" },
-  { id: "gemini-helium", thinkingLevel: "high" },
-  { id: "gemini-3.5-flash-lite", thinkingLevel: "medium" },
+  { id: "gemini-4-hydrogen", thinkingLevel: "medium" },
+  { id: "gemini-helium", thinkingLevel: "medium" },
+  { id: "gemini-3.5-flash-lite", thinkingLevel: "low" },
 ];
 
 const MODEL_COOLDOWN_MS = 90 * 1000; // 90s cooldown for overloaded (503) models
@@ -167,7 +168,7 @@ const LEDGER_SCHEMA = {
     handwritingProfile: {
       type: "string",
       description:
-        "Brief 1-sentence Bengali note describing how the person writes on this page (stroke style, matra habits, ligature shapes).",
+        "Very short (max 10 words) Bengali note on the writer's handwriting habit (stroke/matra style). Leave empty if ordinary.",
     },
     parties: {
       type: "array",
@@ -185,7 +186,7 @@ const LEDGER_SCHEMA = {
           },
           handwritingHint: {
             type: "string",
-            description: "Brief Bengali observation of how this party name/note is handwritten (letter shapes/strokes).",
+            description: "Ultra-short (3-5 words) Bengali clue only if strokes are tricky; otherwise empty string ''.",
           },
           serialNumber: {
             type: "string",
@@ -207,7 +208,7 @@ const LEDGER_SCHEMA = {
                 },
                 handwritingHint: {
                   type: "string",
-                  description: "Brief Bengali observation of how this color word is handwritten on paper.",
+                  description: "Ultra-short (3-5 words) Bengali clue only if strokes are tricky; otherwise empty string ''.",
                 },
                 rows: {
                   type: "array",
@@ -278,6 +279,78 @@ interface GlossaryInput {
   }>;
 }
 
+const BENGALI_TO_EN_DIGITS: Record<string, string> = {
+  "০": "0",
+  "১": "1",
+  "২": "2",
+  "৩": "3",
+  "৪": "4",
+  "৫": "5",
+  "৬": "6",
+  "৭": "7",
+  "৮": "8",
+  "৯": "9",
+};
+
+function normalizeDigitsServer(value: unknown): string {
+  return String(value ?? "").replace(/[০-৯]/g, (ch) => BENGALI_TO_EN_DIGITS[ch] ?? ch);
+}
+
+function normalizeSerialServer(value: unknown): string {
+  return normalizeDigitsServer(value)
+    .replace(/\b(?:এল|l)[\s\-–_:：.]*/gi, "")
+    .trim();
+}
+
+function sanitizeLedgerPayload(data: unknown): unknown {
+  if (!data || typeof data !== "object") return data;
+  const obj = data as Record<string, unknown>;
+  const parties = Array.isArray(obj.parties) ? obj.parties : [];
+  return {
+    ...obj,
+    date: normalizeDigitsServer(obj.date).trim(),
+    parties: parties.map((rawParty) => {
+      if (!rawParty || typeof rawParty !== "object") return rawParty;
+      const party = rawParty as Record<string, unknown>;
+      return {
+        ...party,
+        serialNumber: normalizeSerialServer(party.serialNumber),
+        quality: normalizeDigitsServer(party.quality).trim(),
+      };
+    }),
+  };
+}
+
+function sanitizeGreyPayload(data: unknown): unknown {
+  if (!data || typeof data !== "object") return data;
+  const obj = data as Record<string, unknown>;
+  const rows = Array.isArray(obj.rows) ? obj.rows : [];
+  return {
+    ...obj,
+    rows: rows.map((rawRow) => {
+      if (!rawRow || typeof rawRow !== "object") return rawRow;
+      const row = rawRow as Record<string, unknown>;
+      return {
+        ...row,
+        date: normalizeDigitsServer(row.date).trim(),
+        serialNumber: normalizeSerialServer(row.serialNumber),
+        construction: normalizeDigitsServer(row.construction)
+          .replace(/[xX*/]/g, "×")
+          .trim(),
+        bahar: normalizeDigitsServer(row.bahar).replace(/½/g, ".5").trim(),
+      };
+    }),
+  };
+}
+
+const BENGALI_HANDWRITING_DIGIT_GUIDE = `BENGALI HANDWRITTEN DIGIT & CURSIVE DISAMBIGUATION (CRITICAL):
+- Digit glyphs: ০=0, ১=1, ২=2, ৩=3, ৪=4, ৫=5, ৬=6, ৭=7, ৮=8, ৯=9.
+- MOST COMMON HUMAN MISTAKE: Handwritten Bengali "৪" (4) literally looks like an English figure "8"! Always treat a Bengali-style figure-8 loop in a Bengali khata as 4 unless the whole line clearly uses English numerals.
+- Other high-confusion pairs: ১ (1) vs ৭ (7) vs ৯ (9); ২ (2) vs ৩ (3); ৩ (3) vs ৬ (6); ৪ (4) vs ৮ (8); ৫ (5) vs ৬ (6) vs ৯ (9); ০ (0) vs ৫ (5).
+- Fractions: ½ or ১/২ = .5, ¼ = .25, ¾ = .75. Crossed-out/corrected cells: read ONLY the final bold rewritten digit/word and ignore bleed-through ink from the reverse page.
+- Cursive Bengali letters & matra: Fast handwriting often omits/breaks মাত্রা (headline bar) and opens loops. Compare whole word shape carefully: ব/র/ক/ধ/ঘ, ম/ন/ল/ত/ণ, প/য/য়/ফ, ড/ড়/ট/ঠ/ঢ, শ/ষ/স/হ/খ, চ/ছ/জ/ঝ, and tight conjuncts/ফলা (যেমন: ক্স, ষ্ট/স্ট, শ্ট, প্ত, ন্ত, ন্দ, প্র, ক্র, ট্র, ্র, ্য).
+- STRICT OUTPUT: Return ALL numeric fields (date, serial, quality, construction, bahar, meter, cutPiece, yards, lotYards) strictly in English digits (0-9) ONLY, never Bengali digits, and NEVER add "L" or "L-" to serialNumber.`;
+
 function buildSystemInstruction(glossary?: GlossaryInput): string {
   const parties = glossary?.knownParties?.length
     ? glossary.knownParties.join(", ")
@@ -303,69 +376,40 @@ function buildSystemInstruction(glossary?: GlossaryInput): string {
     .slice(-50)
     .map((c) => {
       const clue = c.handwritingNote?.trim()
-        ? ` | হাতের লেখার ধরন (stroke clue): ${c.handwritingNote.trim()}`
+        ? ` | stroke clue: ${c.handwritingNote.trim()}`
         : "";
-      return `- [${c.category || "word"}] If handwritten strokes look like "${c.from}", check carefully whether the writer actually wrote "${c.to}"${clue}.`;
+      return `- [${c.category || "word"}] "${c.from}" -> "${c.to}"${clue}`;
     })
     .join("\n");
 
-  return `You are an expert OCR and Bengali handwriting specialist for Bangladeshi/Bengali textile dyeing & finishing ledger books (কাপড়ের খাতা).
+  return `You are an expert OCR and Bengali handwriting specialist for Bangladeshi textile dyeing & finishing ledger books (কাপড়ের খাতা).
 
-WRITER HANDWRITING MEMORY (READ THIS FIRST — THIS SPECIFIC WRITER'S STYLE):
-${styleLines ? `${styleLines}\n` : "- Fast handwritten Bengali strokes where matra/fola can be short or open.\n"}${correctionLines ? `\nLearned handwriting stroke patterns from past corrections in this khata (compare actual pen strokes carefully):\n${correctionLines}\n` : ""}
-CRITICAL HANDWRITING RECOGNITION & MISTAKE DETECTION RULES:
-1. Corrections are about UNDERSTANDING THIS WRITER'S HANDWRITING (হাতের লেখা কেমন করে লেখা হয়েছে), NOT blind guessing.
-2. Examine the actual pen strokes, open loops, matra, vowel marks (কার/ফলা), and letter shapes in the image. When an ambiguous handwritten word matches a known writer stroke pattern above (even with slight variation), recognize the true Bengali word ("${correctionLines ? "e.g. from the learned patterns above" : "e.g. মিম, ওড়না, লাক্স"}").
-3. Two-pass Bengali digit & arithmetic verification:
-   - Careful Bengali handwritten digits: ০=0, ১=1, ২=2, ৩=3, ৪=4, ৫=5, ৬=6, ৭=7, ৮=8, ৯=9 (watch out for ৩ vs ৬, ৭ vs ২, ৫ vs ৯, ৪ vs ৮, ১ vs ৭).
-   - STRICT OUTPUT DIGIT RULE: Return ALL numbers (date, serialNumber, quality, meter, cutPiece, yards) strictly in English digits (0-9) ONLY, never Bengali digits.
-   - STRICT SERIAL NUMBER RULE: Never include "L" or "L-" in serialNumber (output only the number, e.g. "690", "749", "729").
-   - Cross-check every row: typically গজ (yards) = মিটার (meter) - কাট পিছ (cutPiece) (or গজ = মিটার when কাট পিছ is empty). If your read values do NOT satisfy this relationship, RE-EXAMINE the handwritten digits in that row carefully before finalizing; if still genuinely ambiguous or crossed out, set "uncertain": true!
+${BENGALI_HANDWRITING_DIGIT_GUIDE}
 
-Ledger column layout from left to right:
-1. পার্টির নাম (Party Name):
-   - Main party name is written first (e.g. ${parties}).
-   - Sometimes a small fabric/item note is written in the corner right next to or slightly below the party name (most commonly "ওড়না", or "থ্রি-পিস", etc.). Extract that separately into "itemNote" (do NOT merge it into partyName or mistake it for "নতুন").
-   - Below the party name sits the Serial Number (সিরিয়াল নাম্বার). Output ONLY the digits without "L-" (e.g. 690, 749, 729), or "" if not written.
-2. কোয়ালিটি (Quality, e.g. ${qualities}).
-3. কালার (Color):
-   - Common colors in this business include: ${colors}.
-   - Pay special attention to "লাক্স" (Lux — often has a quick stroke that looks like লাল, look closely for ক্স/ক্স-কার), "মাষ্টার", "মিষ্টি", "কালো", "বিস্কুট".
-   - When color cells below are blank, those rows belong to the same color above until a new color or a new party starts.
-4. মিটার (Meter — the middle column). Read it for reference, NOT to be summed as yards.
-5. কাট পিছ (Cut piece, optional).
-6. রিজেক্ট (Reject, optional).
-7. গজ (Yards — the rightmost column). THIS is the primary numeric quantity to extract into "yards".
+WRITER HANDWRITING MEMORY (THIS SPECIFIC WRITER'S STYLE):
+${styleLines ? `${styleLines}\n` : "- Fast cursive Bengali strokes where matra/fola may be short or open.\n"}${correctionLines ? `Learned pen-stroke patterns from past corrections (compare actual ink shapes first, do NOT substitute blindly):\n${correctionLines}\n` : ""}
+KNOWN VOCABULARY:
+- Parties: ${parties}
+- Colors: ${colors} (Pay special attention to "লাক্স" vs "লাল", "মাষ্টার/মাস্টার", "মিষ্টি", "বিস্কুট", "কালো", "নেভী/নেভি", "স্কাই", "টিয়া", "পেস্তা", "রাণী", "জাম", "কফি", "মেরুন", "অ্যাশ", "সিলভার", "গোল্ডেন", "বাদামী", "গোলাপী", "বেগুনী", "ফিরোজা", "ম্যাজেন্টা".)
+- Corner Notes (itemNote): ${notes}
+- Qualities: ${qualities}
 
-Known vocabulary from this user's ledger book:
-- Frequent Parties: ${parties}
-- Frequent Colors: ${colors}
-- Frequent Corner Notes (itemNote): ${notes}
-- Frequent Qualities: ${qualities}
+LEDGER COLUMNS (LEFT TO RIGHT):
+1. পার্টির নাম (partyName) + optional small side/corner fabric note (itemNote, e.g. ওড়না — keep separate, never merge into partyName) + serialNumber written below (digits only, NO "L-").
+2. কোয়ালিটি (quality, English digits, e.g. 50×50, 60×80).
+3. কালার (colorName; blank cells inherit the color above until a new color or party starts; ditto marks ", ″, ঐ repeat above).
+4. মিটার (meter — reference column, NOT summed into yards).
+5. কাট পিছ (cutPiece — optional).
+6. রিজেক্ট (ignore).
+7. গজ (yards — primary quantity to sum).
 
-- Ignore faint bleed-through writing from the reverse side of the paper.`;
+VERIFY EVERY ROW BEFORE OUTPUT:
+- Check arithmetic: typically yards = meter - cutPiece (or yards = meter when cutPiece is empty). If digits violate this, re-read the handwritten ink carefully (especially ৪=4 vs 8, ৩ vs ৬, ৭ vs ২, ৫ vs ৯). If genuinely ambiguous or overwritten, set "uncertain": true.
+- Keep handwritingProfile and handwritingHint ultra-brief (empty string when handwriting is clear) for speed.`;
 }
 
-function buildAnalyzePromptText(glossary?: GlossaryInput): string {
-  const recentRules = (glossary?.corrections || [])
-    .filter((c) => c.from && c.to)
-    .slice(-15)
-    .map(
-      (c) =>
-        `"${c.from}"→"${c.to}"${c.handwritingNote ? ` (${c.handwritingNote})` : ""}`
-    );
-
-  const parties = (glossary?.knownParties || []).slice(0, 20).join(", ");
-  const colors = (glossary?.knownColors || []).slice(0, 20).join(", ");
-  const notes = (glossary?.knownNotes || []).slice(0, 10).join(", ");
-
-  return `এই হাতে লেখা বাংলা কাপড়ের খাতার পৃষ্ঠাটি খুব মনোযোগ দিয়ে পড়ো।
-এই খাতার মনে রাখা পরিচিত শব্দ:
-- পার্টি: ${parties || "সুজিত, মিনার, মিম"}
-- কালার: ${colors || "মাষ্টার, মিষ্টি, কালো, লাক্স, বিস্কুট"}
-- বিবরণ/নোট: ${notes || "ওড়না"}
-${recentRules.length ? `- আগে শেখা হাতের লেখার ভুল-সঠিক ধরন (ছবির কলমের টান মিলিয়ে দেখো): ${recentRules.join(" | ")}\n` : ""}
-প্রতিটি সারি দুবার যাচাই করো: (১) হাতের লেখার অক্ষর ও টান পরিচিত শব্দের সাথে মিলিয়ে সঠিক পার্টি, বিবরণ ও কালার বের করো, (২) মিটার, কাট পিছ ও ডানদিকের গজ সংখ্যার হিসাব (মিটার - কাট পিছ = গজ) মিলিয়ে ভুল অঙ্ক ধরো—সন্দেহ থাকলে uncertain: true দাও, (৩) তারিখ, সিরিয়াল, কোয়ালিটি ও সব সংখ্যা অবশ্যই ইংরেজি ডিজিটে (0-9) দেবে এবং সিরিয়াল নাম্বারে কখনোই "L" বা "L-" রাখবে না (শুধু সংখ্যা দেবে, যেমন 690, 749)। সব তথ্য JSON আকারে দাও।`;
+function buildAnalyzePromptText(): string {
+  return `এই হাতে লেখা বাংলা কাপড়ের খাতার পাতাটি দ্রুত ও নিখুঁতভাবে পড়ে JSON দাও। সিস্টেম নির্দেশনার হাতের লেখা ও বাংলা অঙ্কের নিয়ম (বিশেষ করে বাংলা ৪ = ইংরেজি 4, যুক্তাক্ষর, ও মিটার - কাট পিছ = গজ যাচাই) অনুসরণ করো; সন্দেহ থাকলে uncertain: true দাও। সব সংখ্যা অবশ্যই ইংরেজি ডিজিটে (0-9) এবং সিরিয়ালে L/L- ছাড়া দেবে।`;
 }
 
 function extractImageFromBody(body: Record<string, unknown>): {
@@ -409,6 +453,7 @@ async function runVisionWithPool(params: {
   mimeType: string;
   base64Data: string;
   schema: Record<string, unknown>;
+  thinkingLevelOverride?: "low" | "medium" | "high";
 }): Promise<{ ok: true; data: unknown } | { ok: false; status: number; error: string }> {
   const apiKeys = collectApiKeys();
   if (apiKeys.length === 0) {
@@ -443,7 +488,7 @@ async function runVisionWithPool(params: {
           model: modelConfig.id,
           system_instruction: params.systemInstruction,
           generation_config: {
-            thinking_level: modelConfig.thinkingLevel,
+            thinking_level: params.thinkingLevelOverride ?? modelConfig.thinkingLevel,
           },
           input: [
             {
@@ -567,7 +612,7 @@ app.post("/api/analyze-ledger", async (req, res) => {
     const { glossary } = (req.body ?? {}) as { glossary?: GlossaryInput };
     const result = await runVisionWithPool({
       systemInstruction: buildSystemInstruction(glossary),
-      promptText: buildAnalyzePromptText(glossary),
+      promptText: buildAnalyzePromptText(),
       mimeType: img.mimeType,
       base64Data: img.base64Data,
       schema: LEDGER_SCHEMA,
@@ -576,7 +621,7 @@ app.post("/api/analyze-ledger", async (req, res) => {
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error });
     }
-    return res.json(result.data);
+    return res.json(sanitizeLedgerPayload(result.data));
   } catch (err: unknown) {
     console.error("Ledger analysis error:", err);
     const message = err instanceof Error ? err.message : "ছবি বিশ্লেষণ করতে সমস্যা হয়েছে।";
@@ -616,6 +661,7 @@ ${existingStyleNotes.length ? `আগে জানা এই লেখকের 
       mimeType: img.mimeType,
       base64Data: img.base64Data,
       schema: LEARN_HANDWRITING_SCHEMA,
+      thinkingLevelOverride: "low",
     });
 
     if (!result.ok) {
@@ -698,26 +744,24 @@ const GREY_SCHEMA = {
 function buildGreySystemInstruction(): string {
   return `You are an expert OCR and Bengali handwriting specialist for Bangladeshi textile dyeing & finishing **Grey Register books (গ্রে রেজিস্টার খাতা)** spanning left and right facing pages.
 
+${BENGALI_HANDWRITING_DIGIT_GUIDE}
+
 EXACT COLUMN MAPPING FROM LEFT PAGE TO RIGHT PAGE (FOLLOW STRICTLY):
 LEFT PAGE:
 1. Col 1 — তারিখ (Date): Written at the far left corner (e.g. ৩০.১১.২৬ -> "30-11-26", ০১.১২.২৬ -> "01-12-26"). When rows below have blank dates, FILL FORWARD the same date downward until a new date appears! Output in English digits DD-MM-YY.
-2. Col 2 — সিরিয়াল নাম্বার (Serial Number): Next to date (e.g. ৭০৬ -> "706", ৭০৭ -> "707", ৭০৮ -> "708"). Output ONLY English digits (0-9), NEVER include "L" or "L-".
+2. Col 2 — সিরিয়াল নাম্বার (Serial Number): Next to date (e.g. ৭০৬ -> "706", ৭০৭ -> "707", ৭০৮ -> "708"). Output ONLY English digits (0-9), NEVER include "L" or "L-". Verify sequence continuity across adjacent rows (e.g., if rows read 760, 761, 782, 763 re-check row 3 — likely 762 with Bengali ৬/৮ misread; still obey actual ink if truly jumping).
 3. Col 3 — [SKIP THIS COLUMN]: Ignore challan/bill reference numbers with checkmarks (like ৩৩৩২, ১২, ৫৬০, ৭৬৭).
 4. Col 4 — পার্টির নাম (Party Name): e.g. লিউজা, পাকিজা, কটন ফেয়ার, রবিন টেক্সটাইল, ড্রীম ফেব্রিক্স, অগ্রদূত বস্ত্রালয়, নূর টেক্সটাইল, তানভির ফেব্রিক্স, ফয়সাল টেক্সটাইল, আলিফ টেক্সটাইল, মিম ফ্যাশন, হোসেনা.
 5. Col 5 — [SKIP THIS COLUMN]: Ignore the small narrow mark/note column immediately after party name.
-6. Col 6 — কনস্ট্রাকশন (Construction): Standard constructions in this factory are: "50×50", "60×80", "50×80", "40×40", "80×80" (and occasionally "60×60" or "60×70"). Always read handwritten Bengali digits carefully (৫০×৫০ -> "50×50", ৬০×৮০ -> "60×80", ৫০×৮০ -> "50×80", ৪০×৪০ -> "40×40", ৮০×৮০ -> "80×80", ৬০×৬০ -> "60×60", ৬০×৭০ -> "60×70") and output in English digits using "×". Do NOT misread ৮০ (80) as ৩০ or ৬০ as ৯০.
+6. Col 6 — কনস্ট্রাকশন (Construction): Standard constructions in this factory are: "50×50", "60×80", "50×80", "40×40", "80×80" (and occasionally "60×60" or "60×70"). Always read handwritten Bengali digits carefully (৫০×৫০ -> "50×50", ৬০×৮০ -> "60×80", ৫০×৮০ -> "50×80", ৪০×৪০ -> "40×40", ৮০×৮০ -> "80×80", ৬০×৬০ -> "60×60", ৬০×৭০ -> "60×70") and output in English digits using "×". Do NOT misread ৮০ (80) as ৩০ or ৪০ or ৬০ as ৯০.
 7. Col 7 — কোয়ালিটি (Quality): Written only on some rows (e.g. সালোয়ার, ওড়না, পপলিন, ভয়েল, বডি). Keep exact value if written on that row; if blank on that row, return "" (DO NOT copy down from above).
 
 RIGHT PAGE (aligned row-by-row with the left page):
-8. Col 1 (narrow edge column) — বহর (Bahar / Width): Numbers written only on some rows (e.g. ৪১ -> "41", ৪৭ -> "47", ৪৪ -> "44", ৩৭ -> "37", ৩৬½ -> "36.5", ৪২ -> "42"). Convert to English digits; if blank on that row, return "" (DO NOT copy down from above).
+8. Col 1 (narrow edge column) — বহর (Bahar / Width): Common cloth widths are 36–60 (e.g. ৪১ -> "41", ৪৭ -> "47", ৪৪ -> "44", ৩৭ -> "37", ৩৬½ -> "36.5", ৪২ -> "42"). Convert to English digits; if blank on that row, return "" (DO NOT copy down from above).
 9. Col 2 — [SKIP THIS COLUMN]: Ignore the small piece/than numbers (like ৫৫, ১৬৪, ৬২, ৪৭, ৫৯, ৯২, ৮৭, ৯৩, ২০০).
-10. Col 3 — লট (Lot Yardage): Large numbers (e.g. ১০৩৯৫ -> 10395, ৩৪৪৩০ -> 34430, ১৪৮৭০ -> 14870, ৮০৮২ -> 8082, ১৪৪২৬ -> 14426). Convert Bengali digits ০-৯ accurately to English numeric value.
+10. Col 3 — লট (Lot Yardage): Large numbers (typically 1000–50000+, e.g. ১০৩৯৫ -> 10395, ৩৪৪৩০ -> 34430, ১৪৮৭০ -> 14870, ৮০৮২ -> 8082, ১৪৪২৬ -> 14426). Convert Bengali digits ০-৯ accurately — never pull the skipped piece-count column into lotYards!
 11. Col 4 — গ্রে ঘর (Grey Mill / Supplier): e.g. মাহিয়া টেক্সটাইল, বুলবুল ট্রেডিং, সাইমা ট্রেডার্স, কোয়ালিটি ফেব্রিক্স, ভাই-ভাই টেক্সটাইল, জে.এস.কে টেক্সটাইল, সুলতান টেক্সটাইল, অরিন টেক্সটাইল, মাহিরা টেক্সটাইল, টি.আর.এম.এস, বটহার টেক্সটাইল, মামুন টেক্সটাইল, গ্রান্ড ভূঁইয়া. When ditto marks ("", ,, or dots) appear, repeat the previous row's greyParty!
-12. Last 3 rightmost columns — [SKIP ALL 3]: Ignore rate/bill/paid/signature columns (বটহার, Paid, মনির, সালাম, xx, etc.).
-
-CRITICAL DIGIT RULES:
-- Convert ALL handwritten Bengali digits (০=0, ১=1, ২=2, ৩=3, ৪=4, ৫=5, ৬=6, ৭=7, ৮=8, ৯=9) strictly into English digits (0-9).
-- Double check every handwritten digit in Serial, Construction, and Lot columns carefully (watch out for ৩ vs ৬, ৭ vs ২, ৫ vs ৯, ৪ vs ৮).`;
+12. Last 3 rightmost columns — [SKIP ALL 3]: Ignore rate/bill/paid/signature columns (বটহার, Paid, মনির, সালাম, xx, etc.).`;
 }
 
 app.post("/api/analyze-grey", async (req, res) => {
@@ -732,7 +776,7 @@ app.post("/api/analyze-grey", async (req, res) => {
     const result = await runVisionWithPool({
       systemInstruction: buildGreySystemInstruction(),
       promptText:
-        "এই দুই পৃষ্ঠার গ্রে রেজিস্টার খাতার প্রতিটি সারি বাম থেকে ডান পর্যন্ত নির্ধারিত কলাম অনুযায়ী পড়ো। তারিখ ফাঁকা থাকলে উপরের তারিখ নিচে নামিয়ে পূরণ করো, কোয়ালিটি ও বহর শুধু লেখা থাকলে দাও নইলে ফাঁকা রাখো, বাদ দেওয়া ৩টি কলাম (চালান নম্বর, পার্টি-পরবর্তী ছোট ঘর, লটের আগের সংখ্যা ঘর এবং ডানের শেষ ৩ ঘর) সম্পূর্ণ বাদ দাও, গ্রে ঘরে ডট/কমা থাকলে উপরের নাম বসাও, এবং সব সংখ্যা ইংরেজি ডিজিটে (0-9) ও L ছাড়া দাও।",
+        "এই দুই পৃষ্ঠার গ্রে রেজিস্টার খাতার প্রতিটি সারি দ্রুত ও নিখুঁতভাবে বাম থেকে ডান পর্যন্ত নির্ধারিত কলাম অনুযায়ী পড়ো। বাংলা ৪ কে ইংরেজি 8 ভুল করো না, সিরিয়াল ক্রম মিলিয়ে যাচাই করো, তারিখ নিচে নামিয়ে পূরণ করো, কোয়ালিটি ও বহর ফাঁকা থাকলে ফাঁকা রাখো, বাদ দেওয়া কলাম সম্পূর্ণ বাদ দাও, গ্রে ঘরে ডট/কমা থাকলে উপরের নাম বসাও, এবং সব সংখ্যা ইংরেজি ডিজিটে (0-9) ও L ছাড়া দাও।",
       mimeType: img.mimeType,
       base64Data: img.base64Data,
       schema: GREY_SCHEMA,
@@ -741,7 +785,7 @@ app.post("/api/analyze-grey", async (req, res) => {
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error });
     }
-    return res.json(result.data);
+    return res.json(sanitizeGreyPayload(result.data));
   } catch (err: unknown) {
     console.error("Grey analysis error:", err);
     const message =
