@@ -6,6 +6,8 @@ import {
   formatNumber,
   formatPlainNumber,
   getColorSwatchHex,
+  getEffectiveColorPartyName,
+  getEffectiveColorSerial,
   sumColorYards,
   sumPartyYards,
 } from "../utils/bengaliNumbers";
@@ -27,6 +29,12 @@ interface PartyCardProps {
   onDeleteParty: (partyId: string) => void;
   onAddColor: (partyId: string) => void;
   onUpdateColorName: (partyId: string, colorId: string, colorName: string) => void;
+  onUpdateColorMeta: (
+    partyId: string,
+    colorId: string,
+    field: "partyName" | "serialNumber",
+    value: string
+  ) => void;
   onLearnColorName: (partyId: string, colorId: string) => void;
   onDeleteColor: (partyId: string, colorId: string) => void;
   onAddRow: (partyId: string, colorId: string) => void;
@@ -49,6 +57,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
   onDeleteParty,
   onAddColor,
   onUpdateColorName,
+  onUpdateColorMeta,
   onLearnColorName,
   onDeleteColor,
   onAddRow,
@@ -180,6 +189,9 @@ export const PartyCard: React.FC<PartyCardProps> = ({
                 ? `${parts[0]} = `
                 : "";
 
+            const effParty = getEffectiveColorPartyName(party, color);
+            const effSerial = getEffectiveColorSerial(party, color);
+
             return (
               <div
                 key={color.id}
@@ -193,8 +205,19 @@ export const PartyCard: React.FC<PartyCardProps> = ({
                   />
                   <div className="min-w-0 flex-1">
                     <span className="font-semibold text-slate-800 mr-1.5">
-                      {color.colorName}:
+                      {color.colorName}
                     </span>
+                    {(effParty || effSerial) && (
+                      <span className="text-[11px] text-slate-500 mr-1.5 whitespace-nowrap">
+                        ({effParty}
+                        {effParty && effSerial ? " · " : ""}
+                        {effSerial && (
+                          <span className="font-mono">{effSerial}</span>
+                        )}
+                        )
+                      </span>
+                    )}
+                    <span className="text-slate-400 mr-1">:</span>
                     <span className="text-xs text-slate-500 font-mono tabular-nums break-words">
                       {formula}
                       <span className="font-semibold text-slate-900">
@@ -216,47 +239,81 @@ export const PartyCard: React.FC<PartyCardProps> = ({
       <div className="divide-y divide-slate-200">
         {party.colors.map((color) => {
           const colorTotal = sumColorYards(color);
+          const effParty = getEffectiveColorPartyName(party, color);
+          const effSerial = getEffectiveColorSerial(party, color);
           return (
             <div key={color.id} className="py-3">
-              <div className="px-4 sm:px-5 pb-2.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <span
-                    className="w-3 h-3 rounded-xs shrink-0"
-                    style={{ backgroundColor: getColorSwatchHex(color.colorName) }}
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="text"
-                    value={color.colorName}
-                    aria-label="কালারের নাম"
-                    placeholder="কালারের নাম"
-                    onChange={(e) => onUpdateColorName(party.id, color.id, e.target.value)}
-                    onBlur={() => onLearnColorName(party.id, color.id)}
-                    className="min-h-[38px] sm:min-h-0 text-sm font-semibold text-slate-900 bg-slate-50/70 sm:bg-transparent border border-slate-200 sm:border-0 sm:border-b sm:border-transparent hover:border-slate-300 focus:border-teal-600 focus:bg-white focus:outline-none rounded-lg sm:rounded-none px-2 sm:px-1 w-24 sm:w-32 min-w-0"
-                  />
-                  <span className="text-xs font-mono tabular-nums font-semibold text-teal-800 whitespace-nowrap">
-                    {formatNumber(colorTotal, digitMode)} গজ
-                  </span>
+              <div className="px-4 sm:px-5 pb-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span
+                      className="w-3 h-3 rounded-xs shrink-0"
+                      style={{ backgroundColor: getColorSwatchHex(color.colorName) }}
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      value={color.colorName}
+                      aria-label="কালারের নাম"
+                      placeholder="কালারের নাম"
+                      onChange={(e) => onUpdateColorName(party.id, color.id, e.target.value)}
+                      onBlur={() => onLearnColorName(party.id, color.id)}
+                      className="min-h-[38px] sm:min-h-0 text-sm font-semibold text-slate-900 bg-slate-50/70 sm:bg-transparent border border-slate-200 sm:border-0 sm:border-b sm:border-transparent hover:border-slate-300 focus:border-teal-600 focus:bg-white focus:outline-none rounded-lg sm:rounded-none px-2 sm:px-1 w-24 sm:w-32 min-w-0"
+                    />
+                    <span className="text-xs font-mono tabular-nums font-semibold text-teal-800 whitespace-nowrap">
+                      {formatNumber(colorTotal, digitMode)} গজ
+                    </span>
+                  </div>
+
+                  <div className="no-print flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onAddRow(party.id, color.id)}
+                      className="min-h-[38px] sm:min-h-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50/70 sm:bg-transparent hover:bg-teal-50 border border-teal-200/70 sm:border-0 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>সারি যোগ</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteColor(party.id, color.id)}
+                      title="কালার মুছুন"
+                      aria-label={`${color.colorName} কালার মুছুন`}
+                      className="min-h-[38px] min-w-[38px] sm:min-h-0 sm:min-w-0 flex items-center justify-center p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
-                <div className="no-print flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onAddRow(party.id, color.id)}
-                    className="min-h-[38px] sm:min-h-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50/70 sm:bg-transparent hover:bg-teal-50 border border-teal-200/70 sm:border-0 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>সারি যোগ</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteColor(party.id, color.id)}
-                    title="কালার মুছুন"
-                    aria-label={`${color.colorName} কালার মুছুন`}
-                    className="min-h-[38px] min-w-[38px] sm:min-h-0 sm:min-w-0 flex items-center justify-center p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                {/* Per-color Party & Serial Number (auto-filled from party, editable independently) */}
+                <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 text-xs text-slate-600">
+                  <label className="flex items-center gap-1.5 bg-slate-50 sm:bg-transparent border border-slate-200/80 sm:border-0 rounded-lg px-2 sm:px-0 py-1 sm:py-0 min-w-0">
+                    <span className="text-slate-400 shrink-0">পার্টি:</span>
+                    <input
+                      type="text"
+                      value={effParty}
+                      aria-label={`${color.colorName} কালারের পার্টির নাম`}
+                      placeholder="পার্টির নাম"
+                      onChange={(e) =>
+                        onUpdateColorMeta(party.id, color.id, "partyName", e.target.value)
+                      }
+                      className="w-full sm:w-28 min-w-0 min-h-[26px] sm:min-h-0 font-semibold text-slate-800 bg-transparent sm:border-b sm:border-slate-200 hover:border-slate-300 focus:border-teal-600 focus:outline-none px-0.5"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1.5 bg-slate-50 sm:bg-transparent border border-slate-200/80 sm:border-0 rounded-lg px-2 sm:px-0 py-1 sm:py-0 min-w-0">
+                    <span className="text-slate-400 shrink-0">সিরিয়াল:</span>
+                    <input
+                      type="text"
+                      value={effSerial}
+                      aria-label={`${color.colorName} কালারের সিরিয়াল নাম্বার`}
+                      placeholder="647"
+                      onChange={(e) =>
+                        onUpdateColorMeta(party.id, color.id, "serialNumber", e.target.value)
+                      }
+                      className="w-full sm:w-20 min-w-0 min-h-[26px] sm:min-h-0 font-mono font-semibold text-slate-800 bg-transparent sm:border-b sm:border-slate-200 hover:border-slate-300 focus:border-teal-600 focus:outline-none px-0.5"
+                    />
+                  </label>
                 </div>
               </div>
 

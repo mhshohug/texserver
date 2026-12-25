@@ -7,6 +7,8 @@ import type {
 } from "../types/ledger";
 import {
   formatCleanSerial,
+  getEffectiveColorPartyName,
+  getEffectiveColorSerial,
   normalizeDateDigits,
   parseFlexNumber,
   resolveCarriedSerial,
@@ -275,17 +277,20 @@ export async function appendLedgerPageToSheet(
   const cleanDate = normalizeDateDigits(page.date);
 
   for (const party of page.parties) {
-    const cleanSerial = formatCleanSerial(party.serialNumber);
     const cleanQuality = toEnglishDigits(party.quality || "").trim();
 
     for (const color of party.colors) {
+      const effectiveParty = getEffectiveColorPartyName(party, color) || "";
+      const effectiveSerial = formatCleanSerial(
+        getEffectiveColorSerial(party, color)
+      );
       const bundlesStr = color.rows.map((r) => String(r.yards)).join(", ");
       const totalCut = sumColorCutPieces(color);
       rows.push([
         cleanDate,
-        party.partyName || "",
+        effectiveParty,
         party.itemNote || "",
-        cleanSerial,
+        effectiveSerial,
         cleanQuality,
         color.colorName || "",
         bundlesStr,

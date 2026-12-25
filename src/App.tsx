@@ -59,6 +59,8 @@ import {
   formatNumber,
   formatPlainNumber,
   getColorSwatchHex,
+  getEffectiveColorPartyName,
+  getEffectiveColorSerial,
   normalizeDateDigits,
   resolveCarriedSerial,
   sumColorYards,
@@ -1113,6 +1115,29 @@ export default function App() {
               ...party,
               colors: party.colors.map((c) =>
                 c.id === colorId ? { ...c, colorName } : c
+              ),
+            }
+          : party
+      ),
+    }));
+  };
+
+  const handleUpdateColorMeta = (
+    partyId: string,
+    colorId: string,
+    field: "partyName" | "serialNumber",
+    value: string
+  ) => {
+    const nextVal =
+      field === "serialNumber" ? formatCleanSerial(value) : value;
+    updateActivePage((p) => ({
+      ...p,
+      parties: p.parties.map((party) =>
+        party.id === partyId
+          ? {
+              ...party,
+              colors: party.colors.map((c) =>
+                c.id === colorId ? { ...c, [field]: nextVal } : c
               ),
             }
           : party
@@ -2364,6 +2389,7 @@ export default function App() {
                       onDeleteParty={handleDeleteParty}
                       onAddColor={handleAddColor}
                       onUpdateColorName={handleUpdateColorName}
+                      onUpdateColorMeta={handleUpdateColorMeta}
                       onLearnColorName={handleLearnColorName}
                       onDeleteColor={handleDeleteColor}
                       onAddRow={handleAddRow}
@@ -2411,33 +2437,55 @@ export default function App() {
                         <tbody className="divide-y divide-slate-100">
                           {activePage.parties.flatMap((party) => {
                             const partySum = sumPartyYards(party);
-                            return party.colors.map((color, cIdx) => (
+                            return party.colors.map((color, cIdx) => {
+                              const effParty = getEffectiveColorPartyName(party, color);
+                              const effSerial = getEffectiveColorSerial(party, color);
+                              return (
                               <tr
                                 key={`${party.id}_${color.id}`}
                                 className="hover:bg-slate-50/70"
                               >
-                                <td className="py-2.5 pl-4 sm:pl-5 pr-2 text-slate-900">
-                                  {cIdx === 0 ? (
-                                    <div>
-                                      <span className="font-semibold">
-                                        {party.partyName}
+                                <td className="py-2 pl-4 sm:pl-5 pr-2 text-slate-900">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <input
+                                      type="text"
+                                      value={effParty}
+                                      aria-label={`${color.colorName} কালারের পার্টির নাম`}
+                                      placeholder="পার্টির নাম"
+                                      onChange={(e) =>
+                                        handleUpdateColorMeta(
+                                          party.id,
+                                          color.id,
+                                          "partyName",
+                                          e.target.value
+                                        )
+                                      }
+                                      className="w-20 sm:w-24 min-w-0 font-semibold text-slate-900 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-teal-600 focus:bg-white focus:outline-none px-0.5 py-0.5 text-sm"
+                                    />
+                                    {cIdx === 0 && party.itemNote && (
+                                      <span className="text-xs text-teal-800 whitespace-nowrap">
+                                        ({party.itemNote})
                                       </span>
-                                      {party.itemNote && (
-                                        <span className="text-xs text-teal-800 ml-1">
-                                          ({party.itemNote})
-                                        </span>
-                                      )}
-                                      {party.serialNumber && (
-                                        <span className="text-xs text-slate-500 font-mono ml-1.5">
-                                          · {party.serialNumber}
-                                        </span>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <span className="text-xs text-slate-400">
-                                      ঐ ({party.partyName})
+                                    )}
+                                    <span className="text-slate-300 text-xs" aria-hidden="true">
+                                      ·
                                     </span>
-                                  )}
+                                    <input
+                                      type="text"
+                                      value={effSerial}
+                                      aria-label={`${color.colorName} কালারের সিরিয়াল নাম্বার`}
+                                      placeholder="সিরিয়াল"
+                                      onChange={(e) =>
+                                        handleUpdateColorMeta(
+                                          party.id,
+                                          color.id,
+                                          "serialNumber",
+                                          e.target.value
+                                        )
+                                      }
+                                      className="w-14 sm:w-16 min-w-0 font-mono text-xs font-semibold text-slate-600 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-teal-600 focus:bg-white focus:outline-none px-0.5 py-0.5"
+                                    />
+                                  </div>
                                 </td>
                                 <td className="py-2.5 px-2 text-xs font-mono text-slate-600">
                                   {cIdx === 0 ? party.quality || "—" : ""}
@@ -2469,7 +2517,8 @@ export default function App() {
                                     )}
                                 </td>
                               </tr>
-                            ));
+                              );
+                            });
                           })}
                         </tbody>
                       </table>

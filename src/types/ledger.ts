@@ -11,6 +11,8 @@ export interface LedgerRow {
 export interface LedgerColorGroup {
   id: string;
   colorName: string;
+  partyName?: string;
+  serialNumber?: string;
   aiOriginalColor?: string;
   aiHandwritingHint?: string;
   rows: LedgerRow[];

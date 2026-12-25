@@ -185,6 +185,20 @@ export function getColorSwatchHex(colorName: string): string {
   return "#0D9488";
 }
 
+export function getEffectiveColorPartyName(
+  party: LedgerParty,
+  color: LedgerColorGroup
+): string {
+  return color.partyName !== undefined ? color.partyName : party.partyName;
+}
+
+export function getEffectiveColorSerial(
+  party: LedgerParty,
+  color: LedgerColorGroup
+): string {
+  return color.serialNumber !== undefined ? color.serialNumber : party.serialNumber;
+}
+
 export function buildSummaryText(page: LedgerPage, mode: DigitMode): string {
   const lines: string[] = [];
   const cleanDate = toEnglishDigits(page.date || "");
@@ -204,8 +218,11 @@ export function buildSummaryText(page: LedgerPage, mode: DigitMode): string {
     party.colors.forEach((color) => {
       const colorTotal = sumColorYards(color);
       const bundleValues = color.rows.map((r) => formatPlainNumber(r.yards, mode)).join(" + ");
+      const effParty = getEffectiveColorPartyName(party, color).trim();
+      const effSerial = formatCleanSerial(getEffectiveColorSerial(party, color));
+      const metaLabel = [effParty, effSerial].filter(Boolean).join(" · ");
       lines.push(
-        `   • ${color.colorName}: ${bundleValues} = ${formatNumber(colorTotal, mode)} গজ (${formatPlainNumber(color.rows.length, mode)} বান্ডিল)`
+        `   • ${color.colorName}${metaLabel ? ` [${metaLabel}]` : ""}: ${bundleValues} = ${formatNumber(colorTotal, mode)} গজ (${formatPlainNumber(color.rows.length, mode)} বান্ডিল)`
       );
     });
     lines.push(`   পার্টির মোট: ${formatNumber(partyTotal, mode)} গজ`);
@@ -230,12 +247,14 @@ export function buildCsvContent(page: LedgerPage): string {
 
   for (const party of page.parties) {
     for (const color of party.colors) {
+      const effParty = getEffectiveColorPartyName(party, color);
+      const effSerial = formatCleanSerial(getEffectiveColorSerial(party, color));
       for (const row of color.rows) {
         rows.push([
           toEnglishDigits(page.date || ""),
-          party.partyName,
+          effParty,
           party.itemNote || "",
-          formatCleanSerial(party.serialNumber),
+          effSerial,
           toEnglishDigits(party.quality || ""),
           color.colorName,
           row.meter !== null ? String(row.meter) : "",
