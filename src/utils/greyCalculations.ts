@@ -420,7 +420,11 @@ export function computeAllSheetGreyBalances(
     }
 
     const activeSerials =
-      programSerials.length > 0 ? programSerials : entrySerials;
+      programSerials.length > 0
+        ? Array.from(new Set([...entrySerials, ...programSerials])).sort(
+            (a, b) => compareSerialStrings(a, b)
+          )
+        : entrySerials;
     const isProgramMode =
       programSerials.length > 0 || entrySerials.length > 1;
 

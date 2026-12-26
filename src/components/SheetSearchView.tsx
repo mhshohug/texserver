@@ -31,6 +31,7 @@ import {
 import {
   compareSerialStrings,
   computeAllSheetGreyBalances,
+  parseSerialList,
   type GreyPhotoItem,
 } from "../utils/greyCalculations";
 import { GreyImageModal } from "./GreyImageModal";
@@ -506,6 +507,16 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
               greyBal?.matchedGreyRows.find((r) => Boolean(r.photoUrl)) ||
               greyBal?.matchedGreyRows[0];
 
+            const ownSerialSet = new Set(parseSerialList(group.serialNumber));
+            const ownLotYards = greyBal?.hasGreyMatch
+              ? greyBal.lotBreakdown
+                  .filter((b) => ownSerialSet.has(b.serialNumber))
+                  .reduce((sum, b) => sum + b.lotYards, 0)
+              : 0;
+            const isMultiLot = Boolean(
+              greyBal?.hasGreyMatch && greyBal.lotBreakdown.length > 1
+            );
+
             return (
             <article
               key={group.key}
@@ -541,7 +552,7 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                     <span className="font-mono font-medium text-slate-700">
                       {group.quality || "—"}
                     </span>
-                    {greyBal?.hasGreyMatch && (
+                    {greyBal?.hasGreyMatch && !isMultiLot && (
                       <>
                         {" "}
                         · লট:{" "}
@@ -554,24 +565,52 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                         </span>
                       </>
                     )}
+                    {isMultiLot && ownLotYards > 0 && (
+                      <>
+                        {" "}
+                        · লট:{" "}
+                        <span className="font-mono font-bold text-slate-900">
+                          {formatNumber(ownLotYards, digitMode)} গজ
+                        </span>
+                      </>
+                    )}
                   </p>
 
                   {/* Multi-serial combined program breakdown */}
-                  {greyBal?.hasGreyMatch && greyBal.lotBreakdown.length > 1 && (
-                    <div className="mt-1.5 px-2.5 py-1.5 bg-teal-50/70 border border-teal-200/80 rounded-lg text-xs text-teal-950 font-mono tabular-nums">
-                      <span className="font-sans font-semibold text-teal-900 mr-1.5">
+                  {isMultiLot && greyBal && (
+                    <div className="mt-2 px-3 py-2 bg-teal-50/70 border border-teal-200/80 rounded-lg text-xs text-teal-950 space-y-1">
+                      <div className="font-semibold text-teal-900">
                         মিলিত প্রোগ্রাম ({formatPlainNumber(greyBal.lotBreakdown.length, digitMode)} লট):
-                      </span>
-                      {greyBal.lotBreakdown
-                        .map(
-                          (b) =>
-                            `${b.serialNumber} (${formatNumber(b.lotYards, digitMode)})`
-                        )
-                        .join(" + ")}{" "}
-                      ={" "}
-                      <span className="font-bold">
-                        {formatNumber(greyBal.targetLotYards, digitMode)} গজ
-                      </span>
+                      </div>
+                      <div className="font-mono tabular-nums space-y-0.5">
+                        {greyBal.lotBreakdown.map((b, idx) => (
+                          <div
+                            key={b.serialNumber}
+                            className="flex items-center justify-between gap-2"
+                          >
+                            <span className="text-slate-700">
+                              <span className="inline-block w-3 text-teal-700 font-bold">
+                                {idx === 0 ? "" : "+"}
+                              </span>
+                              সিরিয়াল{" "}
+                              <span className="font-semibold text-slate-900">
+                                {b.serialNumber}
+                              </span>
+                            </span>
+                            <span className="font-semibold text-slate-900 whitespace-nowrap">
+                              {formatNumber(b.lotYards, digitMode)} গজ
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="pt-1 border-t border-teal-200/90 flex items-center justify-between gap-2 font-mono tabular-nums">
+                        <span className="font-sans font-semibold text-teal-900">
+                          মোট প্রোগ্রাম:
+                        </span>
+                        <span className="font-bold text-teal-950 whitespace-nowrap">
+                          {formatNumber(greyBal.targetLotYards, digitMode)} গজ
+                        </span>
+                      </div>
                     </div>
                   )}
                 </div>
