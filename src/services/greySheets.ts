@@ -551,12 +551,13 @@ export async function updateGreyRowPhotoInSheet(
   accessToken: string,
   spreadsheetId: string,
   rowIndex: number,
-  photoUrl: string
+  photoUrl: string,
+  column: "L" | "M" = "L"
 ): Promise<void> {
   await ensureGreyTabAndHeaders(accessToken, spreadsheetId);
   const res = await greyGoogleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-      `${GREY_TAB}!L${rowIndex}`
+      `${GREY_TAB}!${column}${rowIndex}`
     )}?valueInputOption=USER_ENTERED`,
     accessToken,
     {

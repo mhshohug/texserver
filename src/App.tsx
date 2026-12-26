@@ -2047,31 +2047,41 @@ export default function App() {
                 setIsLoadingGreySheet(false);
               }
             }}
-            onUploadRowPhoto={async (row, file, mode) => {
+            onUploadRowPhoto={async (row, file, mode, photoKind = "program") => {
               if (!user) {
                 setNeedsAuth(true);
                 throw new Error("ছবি আপলোড করতে আগে Google অ্যাকাউন্টে সাইন ইন করুন।");
               }
               try {
                 const { accessToken, sheetId } = await ensureSheetReady();
+                const isGreyPhoto = photoKind === "grey";
                 const driveUrl = await uploadGreyPhotoToDrive(
                   accessToken,
                   file,
-                  `${row.partyName || "grey"}-${row.serialNumber || "program"}`
+                  `${row.partyName || "grey"}-${row.serialNumber || "lot"}-${isGreyPhoto ? "grey" : "program"}`
                 );
                 if (mode === "sheet" && row.rowIndex) {
                   await updateGreyRowPhotoInSheet(
                     accessToken,
                     sheetId,
                     row.rowIndex,
-                    driveUrl
+                    driveUrl,
+                    isGreyPhoto ? "M" : "L"
                   );
                   setSavedGreyRows((prev) =>
                     prev.map((r) =>
-                      r.rowIndex === row.rowIndex ? { ...r, photoUrl: driveUrl } : r
+                      r.rowIndex === row.rowIndex
+                        ? isGreyPhoto
+                          ? { ...r, sheetImageUrl: driveUrl }
+                          : { ...r, photoUrl: driveUrl }
+                        : r
                     )
                   );
-                  setGreySuccessMsg("প্রোগ্রামের ছবি Google Drive ও শিটে সেভ হয়েছে।");
+                  setGreySuccessMsg(
+                    isGreyPhoto
+                      ? "গ্রে-এর ছবি Google Drive ও শিটে সেভ হয়েছে।"
+                      : "প্রোগ্রামের ছবি Google Drive ও শিটে সেভ হয়েছে।"
+                  );
                 }
                 return driveUrl;
               } catch (err) {

@@ -58,7 +58,8 @@ interface GreyEntryViewProps {
   onUploadRowPhoto: (
     row: GreyEntryRow,
     file: File,
-    mode: "draft" | "sheet"
+    mode: "draft" | "sheet",
+    photoKind?: "grey" | "program"
   ) => Promise<string>;
   onRefreshGreySheet: () => Promise<void>;
   onClearMessages: () => void;
@@ -133,11 +134,17 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
   const [scanError, setScanError] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
-  // Per-row program photo upload & preview state
-  const [photoTargetRow, setPhotoTargetRow] = useState<GreyEntryRow | null>(null);
+  // Per-row photo upload & preview state (separated for Grey Photo vs Program Photo)
+  const [photoTarget, setPhotoTarget] = useState<{
+    row: GreyEntryRow;
+    kind: "grey" | "program";
+  } | null>(null);
   const [isUploadingRowPhoto, setIsUploadingRowPhoto] = useState(false);
   const [rowPhotoError, setRowPhotoError] = useState<string | null>(null);
-  const [viewerRow, setViewerRow] = useState<GreyEntryRow | null>(null);
+  const [viewerState, setViewerState] = useState<{
+    row: GreyEntryRow;
+    kind: "grey" | "program";
+  } | null>(null);
 
   const [editableSheetRows, setEditableSheetRows] = useState<GreyEntryRow[] | null>(
     null
@@ -166,6 +173,26 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
     [activeRows]
   );
 
+  const lotBySerial = useMemo(() => {
+    const map = new Map<string, number>();
+    const seenIds = new Set<string>();
+    const combinedSource =
+      subTab === "draft"
+        ? [...currentSheetRows, ...(draftPage?.rows ?? [])]
+        : currentSheetRows;
+
+    for (const r of combinedSource) {
+      if (seenIds.has(r.id)) continue;
+      seenIds.add(r.id);
+      const serials = parseSerialList(r.serialNumber);
+      if (serials.length === 0) continue;
+      const primarySerial = serials[0];
+      const lotVal = Number.isFinite(r.lotYards) ? Math.max(0, r.lotYards) : 0;
+      map.set(primarySerial, (map.get(primarySerial) ?? 0) + lotVal);
+    }
+    return map;
+  }, [currentSheetRows, draftPage?.rows, subTab]);
+
   const filteredRows = useMemo(() => {
     const q = toEnglishDigits(searchQuery).trim().toLowerCase();
     if (!q) return activeRows;
@@ -177,7 +204,8 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
         row.construction.toLowerCase().includes(q) ||
         row.quality.toLowerCase().includes(q) ||
         row.bahar.toLowerCase().includes(q) ||
-        row.greyParty.toLowerCase().includes(q)
+        row.greyParty.toLowerCase().includes(q) ||
+        (row.program || "").toLowerCase().includes(q)
     );
   }, [activeRows, searchQuery]);
 
@@ -227,26 +255,33 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
   };
 
   const handleRowPhotoSelected = async (file: File) => {
-    if (!photoTargetRow || !file.type.startsWith("image/")) return;
+    if (!photoTarget || !file.type.startsWith("image/")) return;
     setIsUploadingRowPhoto(true);
     setRowPhotoError(null);
+    const { row: targetRow, kind } = photoTarget;
+    const targetField = kind === "grey" ? "sheetImageUrl" : "photoUrl";
     try {
-      const uploadedUrl = await onUploadRowPhoto(photoTargetRow, file, subTab);
+      const uploadedUrl = await onUploadRowPhoto(
+        targetRow,
+        file,
+        subTab,
+        kind
+      );
       if (subTab === "draft" && draftPage) {
         onUpdateDraftPage({
           ...draftPage,
           rows: draftPage.rows.map((r) =>
-            r.id === photoTargetRow.id ? { ...r, photoUrl: uploadedUrl } : r
+            r.id === targetRow.id ? { ...r, [targetField]: uploadedUrl } : r
           ),
         });
       } else if (editableSheetRows) {
         setEditableSheetRows((prev) =>
           (prev ?? savedGreyRows).map((r) =>
-            r.id === photoTargetRow.id ? { ...r, photoUrl: uploadedUrl } : r
+            r.id === targetRow.id ? { ...r, [targetField]: uploadedUrl } : r
           )
         );
       }
-      setPhotoTargetRow(null);
+      setPhotoTarget(null);
     } catch (err: unknown) {
       setRowPhotoError(
         err instanceof Error ? err.message : "ছবি আপলোড করা যায়নি।"
@@ -275,6 +310,13 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
           ""
         );
         return { ...row, serialNumber: cleaned };
+      }
+      if (field === "program") {
+        const cleaned = toEnglishDigits(rawValue).replace(
+          /\b(?:এল|l)[\s\-–_.:]*/gi,
+          ""
+        );
+        return { ...row, program: cleaned };
       }
       if (field === "construction") {
         return { ...row, construction: toEnglishDigits(rawValue) };
@@ -365,6 +407,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
               date: normalizeGreyDate(r.date),
               serialNumber: parseSerialList(r.serialNumber).join(", "),
               construction: normalizeGreyConstruction(r.construction),
+              program: parseSerialList(r.program).join(", "),
             }))
           ),
         });
@@ -378,6 +421,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
               date: normalizeGreyDate(r.date),
               serialNumber: parseSerialList(r.serialNumber).join(", "),
               construction: normalizeGreyConstruction(r.construction),
+              program: parseSerialList(r.program).join(", "),
             }))
           )
         );
@@ -391,25 +435,21 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
 
   const hasUnsavedSheetEdits = editableSheetRows !== null;
   const viewerPhotos: GreyPhotoItem[] = [];
-  if (viewerRow?.photoUrl) {
+  if (viewerState?.kind === "grey" && viewerState.row.sheetImageUrl) {
     viewerPhotos.push({
-      serialNumber: viewerRow.serialNumber,
-      greyParty: viewerRow.greyParty,
-      partyName: viewerRow.partyName,
-      photoUrl: viewerRow.photoUrl,
-      label: "প্রোগ্রাম ছবি",
+      serialNumber: viewerState.row.serialNumber,
+      greyParty: viewerState.row.greyParty,
+      partyName: viewerState.row.partyName,
+      photoUrl: viewerState.row.sheetImageUrl,
+      label: "গ্রে-এর ছবি",
     });
-  }
-  if (
-    viewerRow?.sheetImageUrl &&
-    viewerRow.sheetImageUrl !== viewerRow.photoUrl
-  ) {
+  } else if (viewerState?.kind === "program" && viewerState.row.photoUrl) {
     viewerPhotos.push({
-      serialNumber: viewerRow.serialNumber,
-      greyParty: viewerRow.greyParty,
-      partyName: viewerRow.partyName,
-      photoUrl: viewerRow.sheetImageUrl,
-      label: "গ্রে খাতার ছবি",
+      serialNumber: viewerState.row.serialNumber,
+      greyParty: viewerState.row.greyParty,
+      partyName: viewerState.row.partyName,
+      photoUrl: viewerState.row.photoUrl,
+      label: "প্রোগ্রামের ছবি",
     });
   }
 
@@ -765,7 +805,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
           </div>
 
           <div className="relative w-full max-w-full overflow-x-auto overscroll-x-contain touch-pan-x touch-pan-y">
-            <table className="w-full min-w-[1040px] text-xs border-collapse">
+            <table className="w-full min-w-[1380px] text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-100 text-[11px] font-semibold text-slate-700 border-b border-slate-300">
                   <th className="py-2 px-2 text-center border-r border-slate-200 w-9 sticky left-0 z-10 bg-slate-100 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)] touch-pan-y">
@@ -796,7 +836,13 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                     গ্রে ঘর
                   </th>
                   <th className="py-2 px-2 text-center border-r border-slate-200 whitespace-nowrap">
-                    প্রোগ্রাম ছবি
+                    গ্রে-এর ছবি
+                  </th>
+                  <th className="py-2 px-2 text-center border-r border-slate-200 whitespace-nowrap">
+                    প্রোগ্রামের ছবি
+                  </th>
+                  <th className="py-2 px-2 text-left border-r border-slate-200 whitespace-nowrap">
+                    মার্কস প্রোগ্রাম
                   </th>
                   <th
                     aria-label="মুছুন"
@@ -805,7 +851,23 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {filteredRows.map((row, idx) => (
+                {filteredRows.map((row, idx) => {
+                  const programSerials = parseSerialList(row.program);
+                  const matchedLots: Array<{ serial: string; yards: number }> = [];
+                  const missingSerials: string[] = [];
+                  for (const s of programSerials) {
+                    const yards = lotBySerial.get(s);
+                    if (yards !== undefined) {
+                      matchedLots.push({ serial: s, yards });
+                    } else {
+                      missingSerials.push(s);
+                    }
+                  }
+                  const combinedProgramYards = matchedLots.reduce(
+                    (sum, item) => sum + item.yards,
+                    0
+                  );
+                  return (
                   <tr
                     key={row.id}
                     className="hover:bg-teal-50/30 transition-colors bg-white"
@@ -910,25 +972,26 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         className="w-40 sm:w-36 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
+                    {/* গ্রে-এর ছবি (Column M: sheetImageUrl) */}
                     <td className="py-1 px-2 border-r border-slate-200 text-center whitespace-nowrap">
-                      {row.photoUrl || row.sheetImageUrl ? (
+                      {row.sheetImageUrl ? (
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => setViewerRow(row)}
+                            onClick={() => setViewerState({ row, kind: "grey" })}
                             className="min-h-[32px] inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md cursor-pointer"
                           >
                             <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>ছবি দেখুন</span>
+                            <span>দেখুন</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => {
                               setRowPhotoError(null);
-                              setPhotoTargetRow(row);
+                              setPhotoTarget({ row, kind: "grey" });
                             }}
-                            title={row.photoUrl ? "ছবি বদলান" : "প্রোগ্রামের ছবি যোগ করুন"}
-                            aria-label={row.photoUrl ? "ছবি বদলান" : "প্রোগ্রামের ছবি যোগ করুন"}
+                            title="গ্রে-এর ছবি বদলান"
+                            aria-label="গ্রে-এর ছবি বদলান"
                             className="min-h-[32px] min-w-[30px] inline-flex items-center justify-center text-slate-500 hover:text-teal-800 hover:bg-slate-100 rounded-md cursor-pointer"
                           >
                             <Upload className="w-3.5 h-3.5" aria-hidden="true" />
@@ -939,13 +1002,83 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                           type="button"
                           onClick={() => {
                             setRowPhotoError(null);
-                            setPhotoTargetRow(row);
+                            setPhotoTarget({ row, kind: "grey" });
                           }}
                           className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-900 border border-slate-200 hover:border-teal-200 rounded-md cursor-pointer"
                         >
-                          <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>+ ছবি</span>
+                          <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>আপলোড</span>
                         </button>
+                      )}
+                    </td>
+                    {/* প্রোগ্রামের ছবি (Column L: photoUrl) */}
+                    <td className="py-1 px-2 border-r border-slate-200 text-center whitespace-nowrap">
+                      {row.photoUrl ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setViewerState({ row, kind: "program" })}
+                            className="min-h-[32px] inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md cursor-pointer"
+                          >
+                            <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>দেখুন</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRowPhotoError(null);
+                              setPhotoTarget({ row, kind: "program" });
+                            }}
+                            title="প্রোগ্রামের ছবি বদলান"
+                            aria-label="প্রোগ্রামের ছবি বদলান"
+                            className="min-h-[32px] min-w-[30px] inline-flex items-center justify-center text-slate-500 hover:text-teal-800 hover:bg-slate-100 rounded-md cursor-pointer"
+                          >
+                            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRowPhotoError(null);
+                            setPhotoTarget({ row, kind: "program" });
+                          }}
+                          className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-900 border border-slate-200 hover:border-teal-200 rounded-md cursor-pointer"
+                        >
+                          <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>আপলোড</span>
+                        </button>
+                      )}
+                    </td>
+                    {/* মার্কস প্রোগ্রাম (Column I: multiple serials + auto combined lot sum) */}
+                    <td className="p-1 border-r border-slate-200 align-top">
+                      <input
+                        type="text"
+                        value={row.program}
+                        aria-label="মার্কস প্রোগ্রাম সিরিয়ালসমূহ"
+                        placeholder="720, 730, 745"
+                        onChange={(e) =>
+                          updateRowField(row.id, "program", e.target.value)
+                        }
+                        className="w-44 sm:w-40 min-h-[34px] text-base sm:text-xs font-mono font-semibold text-teal-950 bg-slate-50/70 focus:bg-teal-50/40 border border-slate-200/80 focus:border-teal-600 rounded px-2 py-1 focus:outline-none placeholder:font-normal placeholder:text-slate-400"
+                      />
+                      {programSerials.length > 0 && (
+                        <div className="mt-1 px-1 space-y-0.5 text-[10px] leading-tight">
+                          {matchedLots.length > 0 && (
+                            <p className="font-mono font-bold text-teal-800">
+                              {matchedLots.length > 1
+                                ? `${matchedLots
+                                    .map((m) => formatNumber(m.yards, "en"))
+                                    .join(" + ")} = ${formatNumber(combinedProgramYards, "en")} গজ`
+                                : `মোট: ${formatNumber(combinedProgramYards, "en")} গজ`}
+                            </p>
+                          )}
+                          {missingSerials.length > 0 && (
+                            <p className="text-amber-700 font-medium">
+                              পাওয়া যায়নি: {missingSerials.join(", ")}
+                            </p>
+                          )}
+                        </div>
                       )}
                     </td>
                     <td className="py-1 px-1.5 text-center">
@@ -960,7 +1093,8 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1092,8 +1226,8 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
         </div>
       )}
 
-      {/* Per-Row Program Photo Upload Modal */}
-      {photoTargetRow && (
+      {/* Per-Row Photo Upload Modal (Grey Photo or Program Photo) */}
+      {photoTarget && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1107,19 +1241,23 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                   id="row-photo-upload-title"
                   className="text-base font-bold text-slate-900 font-display"
                 >
-                  প্রোগ্রামের ছবি যোগ করুন
+                  {photoTarget.kind === "grey"
+                    ? "গ্রে-এর ছবি যোগ করুন"
+                    : "প্রোগ্রামের ছবি যোগ করুন"}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   সিরিয়াল:{" "}
                   <span className="font-mono font-semibold text-slate-700">
-                    {photoTargetRow.serialNumber || "—"}
+                    {photoTarget.row.serialNumber || "—"}
                   </span>
-                  {photoTargetRow.partyName ? ` · ${photoTargetRow.partyName}` : ""}
+                  {photoTarget.row.partyName
+                    ? ` · ${photoTarget.row.partyName}`
+                    : ""}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => !isUploadingRowPhoto && setPhotoTargetRow(null)}
+                onClick={() => !isUploadingRowPhoto && setPhotoTarget(null)}
                 disabled={isUploadingRowPhoto}
                 className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
               >
@@ -1150,7 +1288,9 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
               ) : (
                 <>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    এই সিরিয়ালের প্রোগ্রাম/ডিজাইনের ছবি আপলোড করুন। পরবর্তীতে গ্রে এন্ট্রির শেষ কলাম ও গুগল শিট সার্চ থেকে সরাসরি এই ছবিটি দেখতে পারবেন।
+                    {photoTarget.kind === "grey"
+                      ? "এই সিরিয়ালের গ্রে খাতার ছবি আপলোড করুন। পরবর্তীতে “গ্রে-এর ছবি” কলাম ও শিট সার্চ থেকে সরাসরি দেখতে পারবেন।"
+                      : "এই সিরিয়ালের প্রোগ্রাম/ডিজাইনের ছবি আপলোড করুন। পরবর্তীতে “প্রোগ্রামের ছবি” কলাম ও শিট সার্চ থেকে সরাসরি দেখতে পারবেন।"}
                   </p>
                   <div className="flex items-center gap-3">
                     <button
@@ -1271,11 +1411,13 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
 
       {/* Instant Photo Lightbox Viewer */}
       <GreyImageModal
-        isOpen={Boolean(viewerRow) || Boolean(isViewingDraftScan && draftPage?.imageUrl)}
+        isOpen={Boolean(viewerState) || Boolean(isViewingDraftScan && draftPage?.imageUrl)}
         title={
           isViewingDraftScan && draftPage?.imageUrl
             ? draftPage.title || "স্ক্যান করা গ্রে খাতার ছবি"
-            : "গ্রে এন্ট্রি — প্রোগ্রামের ছবি"
+            : viewerState?.kind === "grey"
+            ? "গ্রে-এর ছবি"
+            : "প্রোগ্রামের ছবি"
         }
         photos={
           isViewingDraftScan && draftPage?.imageUrl
@@ -1285,24 +1427,24 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                   greyParty: "",
                   partyName: draftPage.title,
                   photoUrl: draftPage.imageUrl,
-                  label: "গ্রে খাতার ছবি",
+                  label: "গ্রে-এর ছবি",
                 },
               ]
             : viewerPhotos
         }
         accessToken={accessToken}
         onClose={() => {
-          setViewerRow(null);
+          setViewerState(null);
           setIsViewingDraftScan(false);
         }}
         onReconnectDrive={onReconnectDrive}
         onRequestChangePhoto={
-          viewerRow && !isViewingDraftScan
+          viewerState && !isViewingDraftScan
             ? () => {
-                const target = viewerRow;
-                setViewerRow(null);
+                const target = viewerState;
+                setViewerState(null);
                 setRowPhotoError(null);
-                setPhotoTargetRow(target);
+                setPhotoTarget(target);
               }
             : undefined
         }

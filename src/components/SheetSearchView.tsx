@@ -470,96 +470,113 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
             const feedback = programFeedback[group.key];
             const isSavingThisProgram = savingProgramKey === group.key;
 
+            const programPhotos: GreyPhotoItem[] = [];
+            const greyPhotos: GreyPhotoItem[] = [];
+            const seenProgUrls = new Set<string>();
+            const seenGreyUrls = new Set<string>();
+            if (greyBal) {
+              for (const gr of greyBal.matchedGreyRows) {
+                if (gr.photoUrl?.trim() && !seenProgUrls.has(gr.photoUrl.trim())) {
+                  seenProgUrls.add(gr.photoUrl.trim());
+                  programPhotos.push({
+                    serialNumber: gr.serialNumber,
+                    greyParty: gr.greyParty,
+                    partyName: gr.partyName,
+                    photoUrl: gr.photoUrl.trim(),
+                    label: "প্রোগ্রামের ছবি",
+                  });
+                }
+                if (
+                  gr.sheetImageUrl?.trim() &&
+                  !seenGreyUrls.has(gr.sheetImageUrl.trim())
+                ) {
+                  seenGreyUrls.add(gr.sheetImageUrl.trim());
+                  greyPhotos.push({
+                    serialNumber: gr.serialNumber,
+                    greyParty: gr.greyParty,
+                    partyName: gr.partyName,
+                    photoUrl: gr.sheetImageUrl.trim(),
+                    label: "গ্রে এন্ট্রির ছবি",
+                  });
+                }
+              }
+            }
+
+            const linkedPrimaryRow =
+              greyBal?.matchedGreyRows.find((r) => Boolean(r.photoUrl)) ||
+              greyBal?.matchedGreyRows[0];
+
             return (
             <article
               key={group.key}
               className="bg-white border border-slate-200 rounded-2xl sm:rounded-xl overflow-hidden"
             >
-              <div className="px-4 sm:px-5 py-3.5 bg-slate-50/70 border-b border-slate-200 space-y-2.5">
-                <div className="flex items-start justify-between gap-2.5">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      <h2 className="text-base font-bold text-slate-900 font-display">
-                        {group.partyName}
-                      </h2>
-                      {group.itemNote && (
-                        <span className="text-xs font-medium text-teal-800">
-                          ({group.itemNote})
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      তারিখ:{" "}
-                      <span className="font-mono font-medium text-slate-700">
-                        {group.date || "—"}
-                      </span>{" "}
-                      · সিরিয়াল:{" "}
-                      <span className="font-mono font-medium text-slate-700">
-                        {group.serialNumber || "—"}
+              <div className="px-4 sm:px-5 py-3.5 bg-slate-50/70 border-b border-slate-200 space-y-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <h2 className="text-base font-bold text-slate-900 font-display">
+                      {group.partyName}
+                    </h2>
+                    {group.itemNote && (
+                      <span className="text-xs font-medium text-teal-800">
+                        ({group.itemNote})
                       </span>
-                      {group.serialAutoFilled && group.serialNumber && (
-                        <span className="ml-1 text-[10px] font-medium text-teal-700">
-                          (আগের তারিখ থেকে)
-                        </span>
-                      )}{" "}
-                      · কোয়ালিটি:{" "}
-                      <span className="font-mono font-medium text-slate-700">
-                        {group.quality || "—"}
-                      </span>
-                    </p>
+                    )}
                   </div>
-
-                  {/* Always-visible far-right corner photo button */}
-                  {greyBal && greyBal.photos.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPhotoViewer({
-                          title: `${group.partyName}${group.serialNumber ? ` · সিরিয়াল ${group.serialNumber}` : ""}`,
-                          photos: greyBal.photos,
-                          targetRow:
-                            greyBal.matchedGreyRows.find((r) => Boolean(r.photoUrl)) ||
-                            greyBal.matchedGreyRows[0],
-                        })
-                      }
-                      className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <ImageIcon className="w-3.5 h-3.5 text-teal-700 shrink-0" aria-hidden="true" />
-                      <span>
-                        ছবি দেখুন
-                        {greyBal.photos.length > 1 ? ` (${greyBal.photos.length})` : ""}
+                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                    তারিখ:{" "}
+                    <span className="font-mono font-medium text-slate-700">
+                      {group.date || "—"}
+                    </span>{" "}
+                    · সিরিয়াল:{" "}
+                    <span className="font-mono font-medium text-slate-700">
+                      {group.serialNumber || "—"}
+                    </span>
+                    {group.serialAutoFilled && group.serialNumber && (
+                      <span className="ml-1 text-[10px] font-medium text-teal-700">
+                        (আগের তারিখ থেকে)
                       </span>
-                    </button>
-                  ) : greyBal && greyBal.matchedGreyRows.length > 0 && onUploadGreyRowPhoto ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRowPhotoError(null);
-                        setPhotoUploadRow(greyBal.matchedGreyRows[0]);
-                      }}
-                      className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-teal-50 hover:text-teal-900 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Camera className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>+ ছবি</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setUnlinkedPhotoInfo({
-                          partyName: group.partyName,
-                          serialNumber: group.serialNumber,
-                        })
-                      }
-                      className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white hover:bg-teal-50 hover:text-teal-900 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <ImageIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>ছবি</span>
-                    </button>
+                    )}{" "}
+                    · কোয়ালিটি:{" "}
+                    <span className="font-mono font-medium text-slate-700">
+                      {group.quality || "—"}
+                    </span>
+                    {greyBal?.hasGreyMatch && (
+                      <>
+                        {" "}
+                        · লট:{" "}
+                        <span className="font-mono font-bold text-slate-900">
+                          {formatNumber(greyBal.targetLotYards, digitMode)} গজ
+                        </span>{" "}
+                        · প্রোগ্রাম:{" "}
+                        <span className="font-mono font-bold text-teal-900">
+                          {formatNumber(greyBal.targetLotYards, digitMode)} গজ
+                        </span>
+                      </>
+                    )}
+                  </p>
+
+                  {/* Multi-serial combined program breakdown */}
+                  {greyBal?.hasGreyMatch && greyBal.lotBreakdown.length > 1 && (
+                    <div className="mt-1.5 px-2.5 py-1.5 bg-teal-50/70 border border-teal-200/80 rounded-lg text-xs text-teal-950 font-mono tabular-nums">
+                      <span className="font-sans font-semibold text-teal-900 mr-1.5">
+                        মিলিত প্রোগ্রাম ({formatPlainNumber(greyBal.lotBreakdown.length, digitMode)} লট):
+                      </span>
+                      {greyBal.lotBreakdown
+                        .map(
+                          (b) =>
+                            `${b.serialNumber} (${formatNumber(b.lotYards, digitMode)})`
+                        )
+                        .join(" + ")}{" "}
+                      ={" "}
+                      <span className="font-bold">
+                        {formatNumber(greyBal.targetLotYards, digitMode)} গজ
+                      </span>
+                    </div>
                   )}
                 </div>
 
-                <div className="flex items-center justify-between sm:justify-end gap-3 pt-1 border-t border-slate-200/60">
+                <div className="flex items-center justify-between sm:justify-end gap-3 pt-1.5 border-t border-slate-200/60">
                   <div>
                     <span className="text-xs text-slate-500 block font-mono">
                       {formatPlainNumber(group.totalBundles, digitMode)} বান্ডিল
@@ -592,159 +609,180 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
 
               {greyBal && (
                 <div className="px-4 sm:px-5 py-2.5 bg-teal-50/35 border-b border-slate-200 space-y-2">
-                  <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
-                    <div className="space-y-1 min-w-0">
-                      {greyBal.hasGreyMatch ? (
-                        <>
-                          {/* Side-by-side Lot Numbers + Combined Total + Available + Remaining */}
-                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-                            <span className="text-slate-700">
-                              <span className="font-semibold text-slate-800">
-                                {greyBal.isProgramMode ? "প্রোগ্রাম লট:" : "গ্রে লট:"}
-                              </span>{" "}
-                              {greyBal.lotBreakdown.length > 1 ? (
-                                <span className="font-mono tabular-nums">
-                                  {greyBal.lotBreakdown
-                                    .map(
-                                      (b) =>
-                                        `${b.serialNumber} (${formatNumber(b.lotYards, digitMode)})`
-                                    )
-                                    .join(" + ")}{" "}
-                                  ={" "}
-                                  <span className="font-bold text-slate-900">
-                                    {formatNumber(greyBal.targetLotYards, digitMode)} গজ
-                                  </span>
-                                </span>
-                              ) : (
-                                <span className="font-mono tabular-nums">
-                                  {greyBal.lotBreakdown[0]?.serialNumber} —{" "}
-                                  <span className="font-bold text-slate-900">
-                                    {formatNumber(greyBal.targetLotYards, digitMode)} গজ
-                                  </span>
-                                  {greyBal.greyParties.length > 0 && (
-                                    <span className="font-sans text-slate-500 ml-1">
-                                      ({greyBal.greyParties.join(", ")})
-                                    </span>
-                                  )}
-                                </span>
-                              )}
-                            </span>
-
-                            {greyBal.usedBeforeYards > 0 && (
-                              <>
-                                <span className="text-slate-300" aria-hidden="true">
-                                  ·
-                                </span>
-                                <span className="text-slate-600 font-mono tabular-nums">
-                                  আগে হয়েছে:{" "}
-                                  <span className="font-semibold text-slate-800">
-                                    {formatNumber(greyBal.usedBeforeYards, digitMode)}
-                                  </span>{" "}
-                                  · অবশিষ্ট ছিল:{" "}
-                                  <span className="font-bold text-teal-900">
-                                    {formatNumber(greyBal.availableBeforeThisEntry, digitMode)} গজ
-                                  </span>
-                                </span>
-                              </>
-                            )}
-
-                            <span className="text-slate-300" aria-hidden="true">
-                              ·
-                            </span>
-
+                  {/* Single concise balance summary */}
+                  {greyBal.hasGreyMatch ? (
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                        {greyBal.usedBeforeYards > 0 && (
+                          <>
                             <span className="text-slate-600 font-mono tabular-nums">
-                              এই এন্ট্রি:{" "}
-                              <span className="font-semibold text-slate-900">
-                                {formatNumber(greyBal.thisEntryYards, digitMode)} গজ
+                              আগে হয়েছে:{" "}
+                              <span className="font-semibold text-slate-800">
+                                {formatNumber(greyBal.usedBeforeYards, digitMode)}
+                              </span>{" "}
+                              · অবশিষ্ট ছিল:{" "}
+                              <span className="font-bold text-teal-900">
+                                {formatNumber(greyBal.availableBeforeThisEntry, digitMode)} গজ
                               </span>
                             </span>
-
                             <span className="text-slate-300" aria-hidden="true">
                               ·
                             </span>
+                          </>
+                        )}
 
-                            {greyBal.remainingAfterThisEntry > 0 ? (
-                              <span className="font-mono font-bold text-emerald-700 tabular-nums">
-                                {formatNumber(greyBal.remainingAfterThisEntry, digitMode)} গজ বাকি
-                              </span>
-                            ) : greyBal.remainingAfterThisEntry === 0 ? (
-                              <span className="font-mono font-bold text-slate-700 tabular-nums">
-                                0 গজ (সম্পূর্ণ)
-                              </span>
-                            ) : (
-                              <span className="font-mono font-bold text-amber-700 tabular-nums">
-                                +{formatNumber(Math.abs(greyBal.remainingAfterThisEntry), digitMode)} গজ বেশি হয়েছে
-                              </span>
-                            )}
-                          </div>
+                        <span className="text-slate-600 font-mono tabular-nums">
+                          এই এন্ট্রি:{" "}
+                          <span className="font-semibold text-slate-900">
+                            {formatNumber(greyBal.thisEntryYards, digitMode)} গজ
+                          </span>
+                        </span>
 
-                          {/* Subsequent usages from remaining cloth */}
-                          {greyBal.usedLaterYards > 0 && (
-                            <p className="text-[11px] text-slate-600 font-mono tabular-nums">
-                              পরবর্তী অন্য কাজে ব্যবহৃত:{" "}
-                              <span className="font-semibold text-slate-900">
-                                {formatNumber(greyBal.usedLaterYards, digitMode)} গজ
-                              </span>{" "}
-                              (
-                              {greyBal.laterUsages
-                                .map(
-                                  (u) =>
-                                    `${u.date || "—"} · ${u.serialNumber}: ${formatNumber(u.yards, digitMode)}`
-                                )
-                                .join(", ")}
-                              ) ·{" "}
-                              <span
-                                className={`font-bold ${
-                                  greyBal.finalRemainingOverall > 0
-                                    ? "text-emerald-700"
-                                    : greyBal.finalRemainingOverall === 0
-                                    ? "text-slate-800"
-                                    : "text-amber-700"
-                                }`}
-                              >
-                                সর্বমোট চূড়ান্ত বাকি:{" "}
-                                {greyBal.finalRemainingOverall < 0
-                                  ? `+${formatNumber(Math.abs(greyBal.finalRemainingOverall), digitMode)} বেশি`
-                                  : `${formatNumber(greyBal.finalRemainingOverall, digitMode)} গজ`}
-                              </span>
-                            </p>
-                          )}
-                        </>
-                      ) : (
-                        <p className="text-xs text-slate-500">
-                          {group.serialNumber
-                            ? `গ্রে এন্ট্রি শিটে সিরিয়াল ${group.serialNumber}-এর লট পাওয়া যায়নি — প্রোগ্রামে লট সিরিয়াল (যেমন: 720, 730) লিখে সেভ করুন।`
-                            : "প্রোগ্রামে লট সিরিয়াল লিখে সেভ করলে বাকি গজ হিসাব হবে।"}
+                        <span className="text-slate-300" aria-hidden="true">
+                          ·
+                        </span>
+
+                        {greyBal.remainingAfterThisEntry > 0 ? (
+                          <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                            {formatNumber(greyBal.remainingAfterThisEntry, digitMode)} গজ বাকি
+                          </span>
+                        ) : greyBal.remainingAfterThisEntry === 0 ? (
+                          <span className="font-mono font-bold text-slate-700 tabular-nums">
+                            0 গজ (সম্পূর্ণ)
+                          </span>
+                        ) : (
+                          <span className="font-mono font-bold text-amber-700 tabular-nums">
+                            +{formatNumber(Math.abs(greyBal.remainingAfterThisEntry), digitMode)} গজ বেশি হয়েছে
+                          </span>
+                        )}
+                      </div>
+
+                      {greyBal.usedLaterYards > 0 && (
+                        <p className="text-[11px] text-slate-600 font-mono tabular-nums">
+                          পরবর্তী অন্য কাজে ব্যবহৃত:{" "}
+                          <span className="font-semibold text-slate-900">
+                            {formatNumber(greyBal.usedLaterYards, digitMode)} গজ
+                          </span>{" "}
+                          (
+                          {greyBal.laterUsages
+                            .map(
+                              (u) =>
+                                `${u.date || "—"} · ${u.serialNumber}: ${formatNumber(u.yards, digitMode)}`
+                            )
+                            .join(", ")}
+                          ) ·{" "}
+                          <span
+                            className={`font-bold ${
+                              greyBal.finalRemainingOverall > 0
+                                ? "text-emerald-700"
+                                : greyBal.finalRemainingOverall === 0
+                                ? "text-slate-800"
+                                : "text-amber-700"
+                            }`}
+                          >
+                            সর্বমোট চূড়ান্ত বাকি:{" "}
+                            {greyBal.finalRemainingOverall < 0
+                              ? `+${formatNumber(Math.abs(greyBal.finalRemainingOverall), digitMode)} বেশি`
+                              : `${formatNumber(greyBal.finalRemainingOverall, digitMode)} গজ`}
+                          </span>
                         </p>
                       )}
                     </div>
+                  ) : (
+                    <p className="text-xs text-slate-500">
+                      {group.serialNumber
+                        ? `গ্রে এন্ট্রি শিটে সিরিয়াল ${group.serialNumber}-এর লট পাওয়া যায়নি — প্রোগ্রামে লট সিরিয়াল (যেমন: 720, 730) লিখে সেভ করুন।`
+                        : "প্রোগ্রামে লট সিরিয়াল লিখে সেভ করলে বাকি গজ হিসাব হবে।"}
+                    </p>
+                  )}
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {greyBal.photos.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPhotoViewer({
-                              title: `${group.partyName}${group.serialNumber ? ` · সিরিয়াল ${group.serialNumber}` : ""}`,
-                              photos: greyBal.photos,
-                              targetRow:
-                                greyBal.matchedGreyRows.find((r) => Boolean(r.photoUrl)) ||
-                                greyBal.matchedGreyRows[0],
-                            })
-                          }
-                          className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-teal-900 bg-white hover:bg-teal-50 border border-teal-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                        >
-                          <ImageIcon className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
-                          <span>
-                            প্রোগ্রামের ছবি দেখুন
-                            {greyBal.photos.length > 1
-                              ? ` (${greyBal.photos.length})`
-                              : ""}
-                          </span>
-                        </button>
-                      )}
+                  {/* Clean, single row: প্রোগ্রামের ছবি + গ্রে এন্ট্রির ছবি + প্রোগ্রাম input */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {programPhotos.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPhotoViewer({
+                            title: `${group.partyName}${group.serialNumber ? ` · সিরিয়াল ${group.serialNumber}` : ""} — প্রোগ্রামের ছবি`,
+                            photos: programPhotos,
+                            targetRow: linkedPrimaryRow,
+                          })
+                        }
+                        className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-teal-900 bg-white hover:bg-teal-50 border border-teal-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
+                        <span>
+                          প্রোগ্রামের ছবি দেখুন
+                          {programPhotos.length > 1
+                            ? ` (${programPhotos.length})`
+                            : ""}
+                        </span>
+                      </button>
+                    ) : linkedPrimaryRow && onUploadGreyRowPhoto ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRowPhotoError(null);
+                          setPhotoUploadRow(linkedPrimaryRow);
+                        }}
+                        className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-teal-50 hover:text-teal-900 border border-slate-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>প্রোগ্রামের ছবি</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setUnlinkedPhotoInfo({
+                            partyName: group.partyName,
+                            serialNumber: group.serialNumber,
+                          })
+                        }
+                        className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-600 bg-white hover:bg-teal-50 hover:text-teal-900 border border-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>প্রোগ্রামের ছবি</span>
+                      </button>
+                    )}
 
-                      <label className="flex items-center gap-1.5 text-xs text-slate-700 min-w-0 flex-1 sm:flex-initial">
+                    {greyPhotos.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPhotoViewer({
+                            title: `${group.partyName}${group.serialNumber ? ` · সিরিয়াল ${group.serialNumber}` : ""} — গ্রে এন্ট্রির ছবি`,
+                            photos: greyPhotos,
+                          })
+                        }
+                        className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-teal-900 bg-white hover:bg-teal-50 border border-teal-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
+                        <span>
+                          গ্রে এন্ট্রির ছবি
+                          {greyPhotos.length > 1
+                            ? ` (${greyPhotos.length})`
+                            : ""}
+                        </span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setUnlinkedPhotoInfo({
+                            partyName: group.partyName,
+                            serialNumber: group.serialNumber,
+                          })
+                        }
+                        className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-500 bg-white hover:bg-teal-50 hover:text-teal-900 border border-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>গ্রে এন্ট্রির ছবি</span>
+                      </button>
+                    )}
+
+                    <div className="flex items-center gap-1.5 flex-1 sm:flex-initial min-w-[190px]">
+                      <label className="flex items-center gap-1.5 text-xs text-slate-700 min-w-0 flex-1">
                         <span className="font-semibold text-teal-900 whitespace-nowrap">
                           প্রোগ্রাম:
                         </span>
@@ -763,7 +801,7 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                               [group.key]: cleaned,
                             }));
                           }}
-                          className="w-full sm:w-36 min-h-[36px] sm:min-h-[32px] px-2.5 py-1 text-xs font-mono font-semibold text-teal-950 bg-white border border-teal-200 rounded-lg placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+                          className="w-full sm:w-32 min-h-[36px] sm:min-h-[32px] px-2.5 py-1 text-xs font-mono font-semibold text-teal-950 bg-white border border-teal-200 rounded-lg placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
                         />
                       </label>
 
@@ -784,114 +822,6 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
                       </button>
                     </div>
                   </div>
-
-                  {/* Full Grey Entry Details per Linked Lot */}
-                  {greyBal.matchedGreyRows.length > 0 && (
-                    <div className="pt-2 border-t border-teal-100/80 space-y-1.5">
-                      <p className="text-[11px] font-semibold text-teal-900">
-                        গ্রে এন্ট্রির বিস্তারিত ও প্রোগ্রামের ছবি:
-                      </p>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {greyBal.matchedGreyRows.map((gr) => {
-                          const rowPhotos: GreyPhotoItem[] = [];
-                          if (gr.photoUrl) {
-                            rowPhotos.push({
-                              serialNumber: gr.serialNumber,
-                              greyParty: gr.greyParty,
-                              partyName: gr.partyName,
-                              photoUrl: gr.photoUrl,
-                              label: "প্রোগ্রাম ছবি",
-                            });
-                          }
-                          if (
-                            gr.sheetImageUrl &&
-                            gr.sheetImageUrl !== gr.photoUrl
-                          ) {
-                            rowPhotos.push({
-                              serialNumber: gr.serialNumber,
-                              greyParty: gr.greyParty,
-                              partyName: gr.partyName,
-                              photoUrl: gr.sheetImageUrl,
-                              label: "গ্রে খাতার ছবি",
-                            });
-                          }
-
-                          return (
-                          <div
-                            key={gr.id}
-                            className="bg-white/95 border border-teal-200/70 rounded-lg px-2.5 py-2 text-[11px] flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2"
-                          >
-                            <div className="min-w-0 space-y-1">
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                <span className="font-mono font-bold text-teal-950">
-                                  সিরিয়াল: {gr.serialNumber || "—"}
-                                </span>
-                                <span className="font-mono font-bold text-slate-900 tabular-nums">
-                                  লট: {formatNumber(gr.lotYards, digitMode)} গজ
-                                </span>
-                                {gr.date && (
-                                  <span className="font-mono text-slate-500">
-                                    · গ্রে তারিখ: {gr.date}
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-slate-600">
-                                <span>
-                                  পার্টি:{" "}
-                                  <span className="font-medium text-slate-800">
-                                    {gr.partyName || "—"}
-                                  </span>
-                                </span>
-                                <span className="font-mono">
-                                  কনস্ট্রাকশন: {gr.construction || "—"}
-                                </span>
-                                <span>কোয়ালিটি: {gr.quality || "—"}</span>
-                                <span className="font-mono">বহর: {gr.bahar || "—"}</span>
-                                <span>গ্রে ঘর: {gr.greyParty || "—"}</span>
-                              </div>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                              {rowPhotos.length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPhotoViewer({
-                                      title: `${gr.partyName || group.partyName} · সিরিয়াল ${gr.serialNumber}`,
-                                      photos: rowPhotos,
-                                      targetRow: gr,
-                                    })
-                                  }
-                                  className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md cursor-pointer whitespace-nowrap"
-                                >
-                                  <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                                  <span>
-                                    ছবি দেখুন
-                                    {rowPhotos.length > 1 ? ` (${rowPhotos.length})` : ""}
-                                  </span>
-                                </button>
-                              )}
-                              {!gr.photoUrl && onUploadGreyRowPhoto && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setRowPhotoError(null);
-                                    setPhotoUploadRow(gr);
-                                  }}
-                                  className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-900 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
-                                >
-                                  <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                                  <span>+ ছবি</span>
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
 
                   {feedback && (
                     <div
