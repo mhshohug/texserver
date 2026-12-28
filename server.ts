@@ -18,15 +18,17 @@ interface ModelConfig {
 }
 
 // Prioritized multimodal models supporting Interactions API + JSON schema
-// Balanced thinking levels deliver significantly faster OCR responses with high handwriting accuracy
+// Fast low-thinking order cuts OCR scan time drastically while keeping Bengali handwriting accuracy
 const MODEL_POOL: ModelConfig[] = [
-  { id: "gemini-4-hydrogen", thinkingLevel: "medium" },
-  { id: "gemini-helium", thinkingLevel: "medium" },
+  { id: "gemini-helium", thinkingLevel: "low" },
   { id: "gemini-3.5-flash-lite", thinkingLevel: "low" },
+  { id: "gemini-4-hydrogen", thinkingLevel: "low" },
 ];
 
-const MODEL_COOLDOWN_MS = 90 * 1000; // 90s cooldown for overloaded (503) models
+const MODEL_COOLDOWN_MS = 90 * 1000; // 90s cooldown for overloaded/slow models
 const KEY_COOLDOWN_MS = 60 * 1000; // 60s cooldown for rate-limited (429) keys
+const ATTEMPT_TIMEOUT_MS = 35 * 1000; // 35s max per single API attempt so a hung call never stalls
+const TOTAL_SCAN_BUDGET_MS = 95 * 1000; // 95s hard ceiling across all retries
 
 const aiClientCache = new Map<string, GoogleGenAI>();
 const modelCooldownUntil = new Map<string, number>();
@@ -127,7 +129,26 @@ function getErrorStatusAndMessage(err: unknown): { status: number; message: stri
   if (msg.includes("404") || /NOT_FOUND/i.test(msg)) {
     return { status: 404, message: msg };
   }
+  if (msg.includes("504") || /ETIMEDOUT|TIMEOUT|timed out|deadline/i.test(msg)) {
+    return { status: 504, message: msg };
+  }
   return { status: 500, message: msg };
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`Request timed out after ${Math.round(ms / 1000)}s`) as Error & {
+        status?: number;
+      };
+      err.status = 504;
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 function buildOrderedModels(now: number): ModelConfig[] {
@@ -469,45 +490,64 @@ async function runVisionWithPool(params: {
   const orderedModels = buildOrderedModels(now);
   const orderedKeyIndices = buildOrderedKeyIndices(apiKeys, now);
 
+  const startedAt = Date.now();
+  const maxAttempts = Math.min(Math.max(6, apiKeys.length * 2), 12);
+  let attempts = 0;
+
   let lastStatus = 500;
   let lastErrorMessage = "ছবি বিশ্লেষণ করতে সমস্যা হয়েছে।";
   const triedPairs = new Set<string>();
 
-  // Iterate active/healthy model first across all available keys, then fallback to next model across keys
-  for (const modelConfig of orderedModels) {
+  // Iterate fastest healthy model first across available keys, respecting strict per-attempt and total budgets
+  outerLoop: for (const modelConfig of orderedModels) {
     for (const kIdx of orderedKeyIndices) {
+      const elapsed = Date.now() - startedAt;
+      const remainingBudget = TOTAL_SCAN_BUDGET_MS - elapsed;
+      if (attempts >= maxAttempts || remainingBudget < 5000) {
+        if (remainingBudget < 5000 && lastStatus === 500) {
+          lastStatus = 504;
+        }
+        break outerLoop;
+      }
+
       const apiKey = apiKeys[kIdx];
       const keyFp = getKeyFingerprint(apiKey);
       const pairKey = `${keyFp}::${modelConfig.id}`;
       if (triedPairs.has(pairKey)) continue;
       triedPairs.add(pairKey);
+      attempts += 1;
+
+      const attemptLimit = Math.min(ATTEMPT_TIMEOUT_MS, remainingBudget);
 
       try {
         const client = getClientForKey(apiKey);
-        const interaction = await client.interactions.create({
-          model: modelConfig.id,
-          system_instruction: params.systemInstruction,
-          generation_config: {
-            thinking_level: params.thinkingLevelOverride ?? modelConfig.thinkingLevel,
-          },
-          input: [
-            {
-              type: "image",
-              mime_type: params.mimeType,
-              data: params.base64Data,
+        const interaction = await withTimeout(
+          client.interactions.create({
+            model: modelConfig.id,
+            system_instruction: params.systemInstruction,
+            generation_config: {
+              thinking_level: params.thinkingLevelOverride ?? modelConfig.thinkingLevel,
             },
-            {
+            input: [
+              {
+                type: "image",
+                mime_type: params.mimeType,
+                data: params.base64Data,
+              },
+              {
+                type: "text",
+                text: params.promptText,
+              },
+            ],
+            response_format: {
               type: "text",
-              text: params.promptText,
+              mime_type: "application/json",
+              schema: params.schema,
             },
-          ],
-          response_format: {
-            type: "text",
-            mime_type: "application/json",
-            schema: params.schema,
-          },
-          store: false,
-        });
+            store: false,
+          }),
+          attemptLimit
+        );
 
         const rawText = interaction.output_text?.trim();
         if (!rawText) {
@@ -518,7 +558,7 @@ async function runVisionWithPool(params: {
 
         const parsed = JSON.parse(rawText);
 
-        // Promote this healthy, active model & key so subsequent requests start here immediately
+        // Promote this healthy, fast model & key so subsequent requests start here immediately
         preferredModelId = modelConfig.id;
         preferredKeyIndex = kIdx;
         modelCooldownUntil.delete(modelConfig.id);
@@ -532,7 +572,7 @@ async function runVisionWithPool(params: {
         lastErrorMessage = message;
 
         console.warn(
-          `[AI Pool] Attempt failed (model=${modelConfig.id}, keyIndex=${kIdx + 1}/${apiKeys.length}, status=${status}): ${message}`
+          `[AI Pool] Attempt ${attempts}/${maxAttempts} failed (model=${modelConfig.id}, keyIndex=${kIdx + 1}/${apiKeys.length}, status=${status}, elapsed=${Math.round((Date.now() - startedAt) / 1000)}s): ${message}`
         );
 
         if (status === 400 || status === 403) {
@@ -543,7 +583,8 @@ async function runVisionWithPool(params: {
           keyCooldownUntil.set(keyFp, Date.now() + KEY_COOLDOWN_MS);
           continue;
         }
-        if (status === 503 || status === 404) {
+        // Cool down overloaded, missing, or timed-out model immediately instead of hanging across every key
+        if (status === 503 || status === 404 || status === 504) {
           modelCooldownUntil.set(modelConfig.id, Date.now() + MODEL_COOLDOWN_MS);
           break;
         }
@@ -564,7 +605,15 @@ async function runVisionWithPool(params: {
       ok: false,
       status: 429,
       error:
-        "সবগুলো API কী-এর অনুরোধের সীমা এই মুহূর্তে পূর্ণ হয়েছে। ১ মিনিট পর আবার চেষ্টা করুন অথবা নতুন API কী যোগ করুন।",
+        "সবগুলো API কী-এর অনুরোধের সীমা এই মুহূর্তে পূর্ণ হয়েছে। ১ মিনিট পর আবার চেষ্টা করুন অথবা নতুন প্রজেক্টের API কী যোগ করুন।",
+    };
+  }
+  if (lastStatus === 504) {
+    return {
+      ok: false,
+      status: 504,
+      error:
+        "AI সার্ভার থেকে দ্রুত উত্তর আসেনি (টাইমআউট)। কয়েক সেকেন্ড পর আবার চেষ্টা করুন বা ছবিটি একটু পরিষ্কার/ছোট করে দিন।",
     };
   }
   if (lastStatus === 503) {
