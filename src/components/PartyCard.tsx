@@ -24,7 +24,14 @@ interface PartyCardProps {
   ) => void;
   onLearnPartyField: (
     partyId: string,
-    field: "partyName" | "itemNote" | "quality"
+    field: "partyName" | "itemNote" | "serialNumber" | "quality"
+  ) => void;
+  onLearnRowField?: (
+    partyId: string,
+    colorId: string,
+    rowId: string,
+    field: "meter" | "cutPiece" | "yards",
+    value: number | null
   ) => void;
   onDeleteParty: (partyId: string) => void;
   onAddColor: (partyId: string) => void;
@@ -54,6 +61,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
   digitMode,
   onUpdatePartyField,
   onLearnPartyField,
+  onLearnRowField,
   onDeleteParty,
   onAddColor,
   onUpdateColorName,
@@ -135,6 +143,7 @@ export const PartyCard: React.FC<PartyCardProps> = ({
               aria-label="সিরিয়াল নাম্বার"
               placeholder="690"
               onChange={(e) => onUpdatePartyField(party.id, "serialNumber", e.target.value)}
+              onBlur={() => onLearnPartyField(party.id, "serialNumber")}
               className="w-full sm:w-20 min-w-0 min-h-[28px] sm:min-h-0 font-mono font-semibold text-slate-800 bg-transparent sm:border-b sm:border-transparent hover:border-slate-300 focus:border-teal-600 focus:outline-none"
             />
             {party.serialAutoFilled && party.serialNumber && (
@@ -365,6 +374,9 @@ export const PartyCard: React.FC<PartyCardProps> = ({
                             onChange={(val) =>
                               onUpdateRow(party.id, color.id, row.id, "meter", val)
                             }
+                            onBlurCommit={(val) =>
+                              onLearnRowField?.(party.id, color.id, row.id, "meter", val)
+                            }
                             className="w-16 sm:w-20 min-h-[38px] sm:min-h-0 text-right text-xs text-slate-400 line-through decoration-slate-300 bg-transparent hover:bg-slate-100/70"
                           />
                         </td>
@@ -377,6 +389,9 @@ export const PartyCard: React.FC<PartyCardProps> = ({
                             ariaLabel="কাট পিছ"
                             onChange={(val) =>
                               onUpdateRow(party.id, color.id, row.id, "cutPiece", val)
+                            }
+                            onBlurCommit={(val) =>
+                              onLearnRowField?.(party.id, color.id, row.id, "cutPiece", val)
                             }
                             className="w-12 sm:w-16 min-h-[38px] sm:min-h-0 text-right text-xs text-amber-700 bg-transparent hover:bg-slate-100/70"
                           />
@@ -405,6 +420,15 @@ export const PartyCard: React.FC<PartyCardProps> = ({
                                 );
                               }
                             }}
+                            onBlurCommit={(val) =>
+                              onLearnRowField?.(
+                                party.id,
+                                color.id,
+                                row.id,
+                                "yards",
+                                val ?? 0
+                              )
+                            }
                             className="w-20 sm:w-24 min-h-[40px] sm:min-h-0 text-right font-semibold text-slate-900 bg-slate-50/80 hover:bg-teal-50/70 border border-slate-200/80"
                           />
                         </td>

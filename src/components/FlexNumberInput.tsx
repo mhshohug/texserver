@@ -10,6 +10,7 @@ interface FlexNumberInputProps {
   className?: string;
   ariaLabel: string;
   onChange: (next: number | null) => void;
+  onBlurCommit?: (next: number | null) => void;
 }
 
 export const FlexNumberInput: React.FC<FlexNumberInputProps> = ({
@@ -20,6 +21,7 @@ export const FlexNumberInput: React.FC<FlexNumberInputProps> = ({
   className = "",
   ariaLabel,
   onChange,
+  onBlurCommit,
 }) => {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -68,7 +70,11 @@ export const FlexNumberInput: React.FC<FlexNumberInputProps> = ({
       }}
       onBlur={() => {
         setEditing(false);
+        const parsed = parseFlexNumber(draft);
         commit(draft);
+        if (onBlurCommit) {
+          onBlurCommit(parsed !== null ? parsed : allowNull ? null : value);
+        }
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter") {

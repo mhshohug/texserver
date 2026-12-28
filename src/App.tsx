@@ -703,17 +703,61 @@ export default function App() {
     );
   };
 
+  const compactRefCacheRef = useRef<Map<string, string>>(new Map());
+
+  const getCompactReferenceImage = useCallback(
+    async (imageUrl: string): Promise<string | undefined> => {
+      if (!imageUrl || !imageUrl.startsWith("data:image/")) return undefined;
+      const cacheKey = `${imageUrl.length}_${imageUrl.slice(0, 64)}`;
+      const cached = compactRefCacheRef.current.get(cacheKey);
+      if (cached) return cached;
+
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onerror = () => resolve(undefined);
+        img.onload = () => {
+          const maxDim = 960;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(undefined);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const compact = canvas.toDataURL("image/jpeg", 0.72);
+          compactRefCacheRef.current.set(cacheKey, compact);
+          resolve(compact);
+        };
+        img.src = imageUrl;
+      });
+    },
+    []
+  );
+
   const analyzeHandwritingCorrection = useCallback(
     async (
       imageUrl: string | null,
       ruleId: string,
-      category: GlossaryCategory,
+      category: string,
       misreadText: string,
       correctedText: string,
       existingStyleNotes: string[] = []
     ) => {
       if (!imageUrl || !misreadText || !correctedText) return;
       try {
+        const referenceImageBase64 = await getCompactReferenceImage(imageUrl);
         const payload = imageUrl.startsWith("/assets/aistudio/")
           ? {
               sampleAssetPath: imageUrl,
@@ -724,6 +768,7 @@ export default function App() {
             }
           : {
               imageBase64: imageUrl,
+              referenceImageBase64,
               category,
               misreadText,
               correctedText,
@@ -746,35 +791,44 @@ export default function App() {
         const style = data.styleObservation?.trim();
         if (!note && !style) return;
 
-        setGlossary((prev) => ({
-          ...prev,
-          handwritingStyleNotes:
-            style && !(prev.handwritingStyleNotes || []).includes(style)
+        if (category === "party" || category === "color" || category === "note" || category === "quality") {
+          setGlossary((prev) => ({
+            ...prev,
+            handwritingStyleNotes:
+              style && !(prev.handwritingStyleNotes || []).includes(style)
+                ? [...(prev.handwritingStyleNotes || []), style].slice(-20)
+                : prev.handwritingStyleNotes,
+            corrections: prev.corrections.map((c) =>
+              c.id === ruleId ||
+              (c.category === category &&
+                c.from === misreadText &&
+                c.to === correctedText)
+                ? { ...c, handwritingNote: note || c.handwritingNote }
+                : c
+            ),
+          }));
+        } else if (style) {
+          setGlossary((prev) => ({
+            ...prev,
+            handwritingStyleNotes: !(prev.handwritingStyleNotes || []).includes(style)
               ? [...(prev.handwritingStyleNotes || []), style].slice(-20)
               : prev.handwritingStyleNotes,
-          corrections: prev.corrections.map((c) =>
-            c.id === ruleId ||
-            (c.category === category &&
-              c.from === misreadText &&
-              c.to === correctedText)
-              ? { ...c, handwritingNote: note || c.handwritingNote }
-              : c
-          ),
-        }));
+          }));
+        }
 
         if (note) {
-          showLearnedNotice(`AI হাতের লেখা শিখেছে (“${correctedText}”): ${note}`);
+          showLearnedNotice(`AI শিখেছে (“${misreadText}” → “${correctedText}”): ${note}`);
         }
       } catch {
         // Ignore background handwriting analysis errors silently
       }
     },
-    [showLearnedNotice]
+    [getCompactReferenceImage, showLearnedNotice]
   );
 
   const handleLearnPartyField = (
     partyId: string,
-    field: "partyName" | "itemNote" | "quality"
+    field: "partyName" | "itemNote" | "serialNumber" | "quality"
   ) => {
     const party = activePage.parties.find((p) => p.id === partyId);
     if (!party) return;
@@ -924,14 +978,142 @@ export default function App() {
           glossary.handwritingStyleNotes || []
         );
       }
+    } else if (field === "serialNumber") {
+      const orig = (party.aiOriginalSerial || "").trim();
+      if (!orig || orig === value) return;
+
+      updateActivePage((p) => ({
+        ...p,
+        parties: p.parties.map((pt) =>
+          pt.id === partyId ? { ...pt, aiOriginalSerial: value } : pt
+        ),
+      }));
+
+      showLearnedNotice(`AI সংখ্যা শিখেছে: সিরিয়াল “${orig}” → “${value}”`);
+
+      if (activePage.imageUrl) {
+        void analyzeHandwritingCorrection(
+          activePage.imageUrl,
+          createId("num"),
+          "serial",
+          orig,
+          value,
+          glossary.handwritingStyleNotes || []
+        );
+      }
     } else if (field === "quality") {
-      if (glossary.knownQualities.includes(value)) return;
+      const orig = (party.aiOriginalQuality || "").trim();
+      const isCorrection = Boolean(orig && orig !== value);
+      const isNewWord = !glossary.knownQualities.includes(value);
+      if (!isCorrection && !isNewWord) return;
+
+      const ruleId = createId("corr");
+      if (isCorrection) {
+        updateActivePage((p) => ({
+          ...p,
+          parties: p.parties.map((pt) =>
+            pt.id === partyId ? { ...pt, aiOriginalQuality: value } : pt
+          ),
+        }));
+      }
+
       const nextGlossary: LearningGlossary = {
         ...glossary,
-        knownQualities: [...glossary.knownQualities, value],
+        knownQualities: isNewWord
+          ? [...glossary.knownQualities, value]
+          : glossary.knownQualities,
+        corrections: isCorrection
+          ? [
+              ...glossary.corrections,
+              {
+                id: ruleId,
+                category: "quality",
+                from: orig,
+                to: value,
+                updatedAt: new Date().toISOString(),
+              },
+            ]
+          : glossary.corrections,
       };
       setGlossary(nextGlossary);
-      showLearnedNotice(`কোয়ালিটি “${value}” শব্দকোষে যুক্ত হয়েছে`);
+      showLearnedNotice(
+        isCorrection
+          ? `AI মনে রেখেছে: কোয়ালিটি “${orig}” → “${value}”`
+          : `কোয়ালিটি “${value}” শব্দকোষে যুক্ত হয়েছে`
+      );
+      if (isCorrection && activePage.imageUrl) {
+        void analyzeHandwritingCorrection(
+          activePage.imageUrl,
+          ruleId,
+          "quality",
+          orig,
+          value,
+          glossary.handwritingStyleNotes || []
+        );
+      }
+    }
+  };
+
+  const handleLearnRowField = (
+    partyId: string,
+    colorId: string,
+    rowId: string,
+    field: "meter" | "cutPiece" | "yards",
+    committedValue: number | null
+  ) => {
+    const party = activePage.parties.find((p) => p.id === partyId);
+    const color = party?.colors.find((c) => c.id === colorId);
+    const row = color?.rows.find((r) => r.id === rowId);
+    if (!row) return;
+
+    const origField =
+      field === "meter"
+        ? "aiOriginalMeter"
+        : field === "cutPiece"
+        ? "aiOriginalCutPiece"
+        : "aiOriginalYards";
+    const origVal = row[origField];
+    if (origVal === undefined || origVal === null) return;
+    if (committedValue === null || committedValue === undefined) return;
+    if (origVal === committedValue) return;
+
+    const fromText = String(origVal);
+    const toText = String(committedValue);
+
+    updateActivePage((p) => ({
+      ...p,
+      parties: p.parties.map((pt) =>
+        pt.id === partyId
+          ? {
+              ...pt,
+              colors: pt.colors.map((c) =>
+                c.id === colorId
+                  ? {
+                      ...c,
+                      rows: c.rows.map((r) =>
+                        r.id === rowId ? { ...r, [origField]: committedValue } : r
+                      ),
+                    }
+                  : c
+              ),
+            }
+          : pt
+      ),
+    }));
+
+    const labelBn =
+      field === "meter" ? "মিটার" : field === "cutPiece" ? "কাট পিছ" : "গজ";
+    showLearnedNotice(`AI সংখ্যা শিখেছে: ${labelBn} “${fromText}” → “${toText}”`);
+
+    if (activePage.imageUrl) {
+      void analyzeHandwritingCorrection(
+        activePage.imageUrl,
+        createId("num"),
+        field,
+        fromText,
+        toText,
+        glossary.handwritingStyleNotes || []
+      );
     }
   };
 
@@ -2396,6 +2578,7 @@ export default function App() {
                       digitMode={digitMode}
                       onUpdatePartyField={handleUpdatePartyField}
                       onLearnPartyField={handleLearnPartyField}
+                      onLearnRowField={handleLearnRowField}
                       onDeleteParty={handleDeleteParty}
                       onAddColor={handleAddColor}
                       onUpdateColorName={handleUpdateColorName}

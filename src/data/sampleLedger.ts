@@ -33,7 +33,9 @@ export function normalizeAnalyzedLedger(
       itemNote: p.itemNote || "",
       aiOriginalNote: p.itemNote || "",
       serialNumber: formatCleanSerial(p.serialNumber),
+      aiOriginalSerial: formatCleanSerial(p.serialNumber),
       quality: toEnglishDigits(p.quality || ""),
+      aiOriginalQuality: toEnglishDigits(p.quality || ""),
       colors: (p.colors || []).map((c) => ({
         id: createId("color"),
         colorName: c.colorName || "অজানা কালার",
@@ -53,6 +55,9 @@ export function normalizeAnalyzedLedger(
             cutPiece: cutVal,
             yards: yardsVal,
             uncertain: Boolean(r.uncertain) || hasArithmeticMismatch,
+            aiOriginalMeter: meterVal,
+            aiOriginalCutPiece: cutVal,
+            aiOriginalYards: yardsVal,
           };
         }),
       })),

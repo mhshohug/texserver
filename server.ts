@@ -12,6 +12,245 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: "25mb" }));
 
+interface MemoryCorrectionEntry {
+  category: string;
+  from: string;
+  to: string;
+  handwritingNote?: string;
+  count: number;
+  updatedAt: string;
+}
+
+interface MemoryReferencePage {
+  id: string;
+  imageHash: string;
+  mimeType: string;
+  base64Data: string;
+  correctionsSummary: string[];
+  updatedAt: string;
+}
+
+interface SharedHandwritingMemory {
+  digitSwaps: Record<string, number>;
+  corrections: MemoryCorrectionEntry[];
+  styleNotes: string[];
+  referencePages: MemoryReferencePage[];
+}
+
+const MEMORY_DIR = path.resolve(process.cwd(), "data");
+const MEMORY_FILE = path.join(MEMORY_DIR, "handwriting-memory.json");
+
+function createEmptyMemory(): SharedHandwritingMemory {
+  return {
+    digitSwaps: {},
+    corrections: [],
+    styleNotes: [],
+    referencePages: [],
+  };
+}
+
+function loadHandwritingMemory(): SharedHandwritingMemory {
+  try {
+    if (!fs.existsSync(MEMORY_FILE)) return createEmptyMemory();
+    const raw = fs.readFileSync(MEMORY_FILE, "utf-8");
+    const parsed = JSON.parse(raw) as Partial<SharedHandwritingMemory>;
+    return {
+      digitSwaps:
+        parsed.digitSwaps && typeof parsed.digitSwaps === "object"
+          ? parsed.digitSwaps
+          : {},
+      corrections: Array.isArray(parsed.corrections) ? parsed.corrections : [],
+      styleNotes: Array.isArray(parsed.styleNotes) ? parsed.styleNotes : [],
+      referencePages: Array.isArray(parsed.referencePages)
+        ? parsed.referencePages.slice(-2)
+        : [],
+    };
+  } catch {
+    return createEmptyMemory();
+  }
+}
+
+let sharedMemory: SharedHandwritingMemory = loadHandwritingMemory();
+
+function saveHandwritingMemory(): void {
+  try {
+    if (!fs.existsSync(MEMORY_DIR)) {
+      fs.mkdirSync(MEMORY_DIR, { recursive: true });
+    }
+    fs.writeFileSync(MEMORY_FILE, JSON.stringify(sharedMemory), "utf-8");
+  } catch (err) {
+    console.warn("[HandwritingMemory] Failed to persist memory:", err);
+  }
+}
+
+function extractDigitSwaps(fromVal: string, toVal: string): void {
+  const fromDigits = normalizeDigitsServer(fromVal).replace(/[^0-9]/g, "");
+  const toDigits = normalizeDigitsServer(toVal).replace(/[^0-9]/g, "");
+  if (!fromDigits || !toDigits) return;
+  if (fromDigits === toDigits) return;
+  // Exact positional digit confusion tracking when lengths match (e.g. 845 -> 445 logs 8->4)
+  if (fromDigits.length === toDigits.length && fromDigits.length <= 12) {
+    for (let i = 0; i < fromDigits.length; i++) {
+      if (fromDigits[i] !== toDigits[i]) {
+        const key = `${fromDigits[i]}->${toDigits[i]}`;
+        sharedMemory.digitSwaps[key] = (sharedMemory.digitSwaps[key] || 0) + 1;
+      }
+    }
+  }
+}
+
+function recordMemoryCorrection(params: {
+  category: string;
+  from: string;
+  to: string;
+  handwritingNote?: string;
+  styleObservation?: string;
+  referenceImage?: { mimeType: string; base64Data: string };
+}): void {
+  const fromClean = params.from.trim();
+  const toClean = params.to.trim();
+  if (!fromClean || !toClean || fromClean === toClean) return;
+
+  const nowIso = new Date().toISOString();
+  extractDigitSwaps(fromClean, toClean);
+
+  const existingIdx = sharedMemory.corrections.findIndex(
+    (c) => c.category === params.category && c.from === fromClean
+  );
+  if (existingIdx !== -1) {
+    const existing = sharedMemory.corrections[existingIdx];
+    sharedMemory.corrections[existingIdx] = {
+      ...existing,
+      to: toClean,
+      handwritingNote: params.handwritingNote?.trim() || existing.handwritingNote,
+      count: (existing.count || 1) + (existing.to === toClean ? 0 : 1),
+      updatedAt: nowIso,
+    };
+  } else {
+    sharedMemory.corrections.push({
+      category: params.category,
+      from: fromClean,
+      to: toClean,
+      handwritingNote: params.handwritingNote?.trim() || undefined,
+      count: 1,
+      updatedAt: nowIso,
+    });
+    if (sharedMemory.corrections.length > 150) {
+      sharedMemory.corrections = sharedMemory.corrections.slice(-150);
+    }
+  }
+
+  if (params.styleObservation?.trim()) {
+    const style = params.styleObservation.trim();
+    if (!sharedMemory.styleNotes.includes(style)) {
+      sharedMemory.styleNotes.push(style);
+      if (sharedMemory.styleNotes.length > 30) {
+        sharedMemory.styleNotes = sharedMemory.styleNotes.slice(-30);
+      }
+    }
+  }
+
+  // Keep up to 2 compact reference khata photos so every API key gets real visual few-shot examples
+  if (params.referenceImage?.base64Data && params.referenceImage.base64Data.length < 700_000) {
+    const hash = crypto
+      .createHash("sha256")
+      .update(params.referenceImage.base64Data.slice(0, 4096) + params.referenceImage.base64Data.length)
+      .digest("hex")
+      .slice(0, 12);
+    const summaryItem = `[${params.category}] "${fromClean}" -> "${toClean}"${
+      params.handwritingNote?.trim() ? ` (${params.handwritingNote.trim()})` : ""
+    }`;
+
+    const refIdx = sharedMemory.referencePages.findIndex((p) => p.imageHash === hash);
+    if (refIdx !== -1) {
+      const ref = sharedMemory.referencePages[refIdx];
+      const existingSummaryIdx = ref.correctionsSummary.findIndex((s) =>
+        s.startsWith(`[${params.category}] "${fromClean}" ->`)
+      );
+      if (existingSummaryIdx !== -1) {
+        ref.correctionsSummary[existingSummaryIdx] = summaryItem;
+      } else {
+        ref.correctionsSummary.push(summaryItem);
+        if (ref.correctionsSummary.length > 15) {
+          ref.correctionsSummary = ref.correctionsSummary.slice(-15);
+        }
+      }
+      ref.updatedAt = nowIso;
+    } else {
+      sharedMemory.referencePages.push({
+        id: `ref_${Date.now()}`,
+        imageHash: hash,
+        mimeType: params.referenceImage.mimeType || "image/jpeg",
+        base64Data: params.referenceImage.base64Data,
+        correctionsSummary: [summaryItem],
+        updatedAt: nowIso,
+      });
+      if (sharedMemory.referencePages.length > 2) {
+        sharedMemory.referencePages = sharedMemory.referencePages.slice(-2);
+      }
+    }
+  }
+
+  saveHandwritingMemory();
+}
+
+function buildSharedDigitAndMemoryBlock(): string {
+  const swapEntries = Object.entries(sharedMemory.digitSwaps)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 12);
+  const swapLines = swapEntries
+    .map(([pair, count]) => {
+      const [fromD, toD] = pair.split("->");
+      return `- Misread "${fromD}" was ACTUALLY "${toD}" (corrected ${count}× by owner — double-check this ink shape!)`;
+    })
+    .join("\n");
+
+  const digitCorrections = sharedMemory.corrections
+    .filter((c) =>
+      ["yards", "meter", "cutPiece", "serial", "lotYards", "bahar", "construction", "date"].includes(
+        c.category
+      )
+    )
+    .slice(-25)
+    .map((c) => {
+      const clue = c.handwritingNote?.trim() ? ` | stroke clue: ${c.handwritingNote.trim()}` : "";
+      return `- [${c.category}] "${c.from}" -> "${c.to}"${clue}`;
+    })
+    .join("\n");
+
+  const wordCorrections = sharedMemory.corrections
+    .filter(
+      (c) =>
+        !["yards", "meter", "cutPiece", "serial", "lotYards", "bahar", "construction", "date"].includes(
+          c.category
+        )
+    )
+    .slice(-30)
+    .map((c) => {
+      const clue = c.handwritingNote?.trim() ? ` | stroke clue: ${c.handwritingNote.trim()}` : "";
+      return `- [${c.category}] "${c.from}" -> "${c.to}"${clue}`;
+    })
+    .join("\n");
+
+  const parts: string[] = [];
+  if (swapLines) {
+    parts.push(
+      `VERIFIED RECURRING DIGIT MISTAKES OF THIS WRITER (SHARED ACROSS ALL API KEYS):\n${swapLines}`
+    );
+  }
+  if (digitCorrections) {
+    parts.push(
+      `RECENT VERIFIED DIGIT/NUMBER CORRECTIONS:\n${digitCorrections}`
+    );
+  }
+  if (wordCorrections) {
+    parts.push(
+      `RECENT VERIFIED WORD CORRECTIONS (compare ink shapes first, do NOT replace blindly):\n${wordCorrections}`
+    );
+  }
+  return parts.join("\n\n");
+}
+
 interface ModelConfig {
   id: "gemini-4-hydrogen" | "gemini-helium" | "gemini-3.5-flash-lite";
   thinkingLevel: "high" | "medium" | "low";
@@ -516,29 +755,35 @@ function buildSystemInstruction(glossary?: GlossaryInput): string {
     ? glossary.knownQualities.join(", ")
     : "50×50, 60×80, 40×40";
 
-  const styleLines = (glossary?.handwritingStyleNotes || [])
-    .filter((s) => s && s.trim())
-    .slice(-15)
+  const styleSet = new Set<string>([
+    ...(sharedMemory.styleNotes || []).filter((s) => s && s.trim()),
+    ...(glossary?.handwritingStyleNotes || []).filter((s) => s && s.trim()),
+  ]);
+  const styleLines = Array.from(styleSet)
+    .slice(-20)
     .map((s) => `- ${s.trim()}`)
     .join("\n");
 
-  const correctionLines = (glossary?.corrections || [])
-    .filter((c) => c.from && c.to)
-    .slice(-50)
-    .map((c) => {
-      const clue = c.handwritingNote?.trim()
-        ? ` | stroke clue: ${c.handwritingNote.trim()}`
-        : "";
-      return `- [${c.category || "word"}] "${c.from}" -> "${c.to}"${clue}`;
-    })
-    .join("\n");
+  const seenCorrKeys = new Set<string>();
+  const mergedCorrLines: string[] = [];
+  for (const c of [...(glossary?.corrections || [])].slice(-50)) {
+    if (!c.from || !c.to) continue;
+    const key = `${c.category || "word"}::${c.from}`;
+    if (seenCorrKeys.has(key)) continue;
+    seenCorrKeys.add(key);
+    const clue = c.handwritingNote?.trim()
+      ? ` | stroke clue: ${c.handwritingNote.trim()}`
+      : "";
+    mergedCorrLines.push(`- [${c.category || "word"}] "${c.from}" -> "${c.to}"${clue}`);
+  }
+  const sharedMemoryBlock = buildSharedDigitAndMemoryBlock();
 
   return `You are an expert OCR and Bengali handwriting specialist for Bangladeshi textile dyeing & finishing ledger books (কাপড়ের খাতা).
 
 ${BENGALI_HANDWRITING_DIGIT_GUIDE}
 
-WRITER HANDWRITING MEMORY (THIS SPECIFIC WRITER'S STYLE):
-${styleLines ? `${styleLines}\n` : "- Fast cursive Bengali strokes where matra/fola may be short or open.\n"}${correctionLines ? `Learned pen-stroke patterns from past corrections (compare actual ink shapes first, do NOT substitute blindly):\n${correctionLines}\n` : ""}
+WRITER HANDWRITING MEMORY (THIS SPECIFIC WRITER'S STYLE — SHARED ACROSS ALL API KEYS):
+${styleLines ? `${styleLines}\n` : "- Fast cursive Bengali strokes where matra/fola may be short or open.\n"}${sharedMemoryBlock ? `${sharedMemoryBlock}\n` : ""}${mergedCorrLines.length ? `Glossary pen-stroke corrections (compare actual ink shapes first, do NOT substitute blindly):\n${mergedCorrLines.join("\n")}\n` : ""}
 KNOWN VOCABULARY:
 - Parties: ${parties}
 - Colors: ${colors} (Pay special attention to "লাক্স" vs "লাল", "মাষ্টার/মাস্টার", "মিষ্টি", "বিস্কুট", "কালো", "নেভী/নেভি", "স্কাই", "টিয়া", "পেস্তা", "রাণী", "জাম", "কফি", "মেরুন", "অ্যাশ", "সিলভার", "গোল্ডেন", "বাদামী", "গোলাপী", "বেগুনী", "ফিরোজা", "ম্যাজেন্টা".)
@@ -608,6 +853,7 @@ async function runVisionWithPool(params: {
   base64Data: string;
   schema: Record<string, unknown>;
   thinkingLevelOverride?: "low" | "medium" | "high";
+  referencePages?: MemoryReferencePage[];
 }): Promise<{ ok: true; data: unknown } | { ok: false; status: number; error: string }> {
   const apiKeys = collectApiKeys();
   if (apiKeys.length === 0) {
@@ -630,6 +876,40 @@ async function runVisionWithPool(params: {
   let lastStatus = 500;
   let lastErrorMessage = "ছবি বিশ্লেষণ করতে সমস্যা হয়েছে।";
   const triedPairs = new Set<string>();
+
+  // Build multimodal input with optional fenced reference pages so ALL API keys learn visually from past corrections
+  const contentBlocks: Array<
+    | { type: "image"; mime_type: string; data: string }
+    | { type: "text"; text: string }
+  > = [];
+
+  if (params.referencePages && params.referencePages.length > 0) {
+    params.referencePages.forEach((ref, idx) => {
+      contentBlocks.push({
+        type: "text",
+        text: `[REFERENCE EXAMPLE #${idx + 1} — DO NOT EXTRACT ROWS FROM THIS IMAGE! Use ONLY to calibrate how THIS writer writes Bengali digits (০-৯) and letters. Verified owner corrections on this page: ${ref.correctionsSummary.join(" ; ")}]`,
+      });
+      contentBlocks.push({
+        type: "image",
+        mime_type: ref.mimeType,
+        data: ref.base64Data,
+      });
+    });
+    contentBlocks.push({
+      type: "text",
+      text: "[TARGET PAGE TO EXTRACT NOW — Extract ALL rows, words, and numbers STRICTLY from THIS final high-resolution image only!]",
+    });
+  }
+
+  contentBlocks.push({
+    type: "image",
+    mime_type: params.mimeType,
+    data: params.base64Data,
+  });
+  contentBlocks.push({
+    type: "text",
+    text: params.promptText,
+  });
 
   // Iterate fastest healthy model first across available keys, respecting strict per-attempt and total budgets
   outerLoop: for (const modelConfig of orderedModels) {
@@ -661,17 +941,7 @@ async function runVisionWithPool(params: {
             generation_config: {
               thinking_level: params.thinkingLevelOverride ?? modelConfig.thinkingLevel,
             },
-            input: [
-              {
-                type: "image",
-                mime_type: params.mimeType,
-                data: params.base64Data,
-              },
-              {
-                type: "text",
-                text: params.promptText,
-              },
-            ],
+            input: contentBlocks,
             response_format: {
               type: "text",
               mime_type: "application/json",
@@ -782,6 +1052,18 @@ app.get("/api/ai-status", (_req, res) => {
   });
 });
 
+app.get("/api/handwriting-memory", (_req, res) => {
+  res.json({
+    correctionCount: sharedMemory.corrections.length,
+    styleNoteCount: sharedMemory.styleNotes.length,
+    referencePageCount: sharedMemory.referencePages.length,
+    topDigitSwaps: Object.entries(sharedMemory.digitSwaps)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+      .map(([pair, count]) => ({ pair, count })),
+  });
+});
+
 app.post("/api/analyze-ledger", async (req, res) => {
   try {
     const img = extractImageFromBody((req.body ?? {}) as Record<string, unknown>);
@@ -798,6 +1080,7 @@ app.post("/api/analyze-ledger", async (req, res) => {
       mimeType: img.mimeType,
       base64Data: img.base64Data,
       schema: LEDGER_SCHEMA,
+      referencePages: sharedMemory.referencePages,
     });
 
     if (!result.ok) {
@@ -827,19 +1110,52 @@ app.post("/api/learn-handwriting", async (req, res) => {
       return res.status(400).json({ error: "ভুল ও সঠিক শব্দ প্রয়োজন।" });
     }
 
+    // Parse optional compact reference photo for visual few-shot memory across all API keys
+    let referenceImage: { mimeType: string; base64Data: string } | undefined;
+    const rawRef = body.referenceImageBase64;
+    if (typeof rawRef === "string" && rawRef.length > 0) {
+      const m = rawRef.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (m) {
+        referenceImage = { mimeType: m[1], base64Data: m[2] };
+      }
+    }
+
+    // Immediately record the correction + digit swaps + reference photo into shared server memory
+    // so even if the AI vision explanation call is rate-limited, EVERY future scan across ALL API keys learns it!
+    recordMemoryCorrection({
+      category,
+      from: misreadText,
+      to: correctedText,
+      referenceImage,
+    });
+
     const img = extractImageFromBody(body);
     if (img.error || !img.base64Data) {
-      return res.status(img.error?.status || 400).json({
-        error: img.error?.message || "ছবি পাওয়া যায়নি।",
+      return res.json({
+        handwritingNote: "",
+        styleObservation: "",
+        savedToSharedMemory: true,
+        correctionCount: sharedMemory.corrections.length,
       });
     }
 
+    const isNumericCategory = [
+      "yards",
+      "meter",
+      "cutPiece",
+      "serial",
+      "lotYards",
+      "bahar",
+      "construction",
+      "date",
+    ].includes(category);
+
     const result = await runVisionWithPool({
       systemInstruction:
-        "You are a Bengali handwriting analyst. Inspect the handwritten ledger photo carefully and explain in clear, concise Bengali WHY the writer's handwriting for the corrected word looked like the misread word (describe actual pen strokes, open loops, matra, kar/fola, ligatures).",
-      promptText: `এই খাতার ছবিতে (${category}) হাতের লেখাটি আগে "${misreadText}" হিসেবে পড়া হয়েছিল, কিন্তু ব্যবহারকারী ঠিক করে দিয়েছেন যে আসল লেখাটি হলো "${correctedText}"।
+        "You are a Bengali handwriting analyst specializing in handwritten Bengali digits (০-৯) and cursive Bengali words. Inspect the khata photo carefully and explain in 1 concise Bengali sentence WHY the writer's pen strokes for the corrected digit/word looked like the misread value so future OCR reads never repeat this mistake.",
+      promptText: `এই খাতার ছবিতে (${category}) ${isNumericCategory ? "সংখ্যাটি" : "হাতের লেখাটি"} আগে "${misreadText}" হিসেবে পড়া হয়েছিল, কিন্তু ব্যবহারকারী ঠিক করে দিয়েছেন যে আসল লেখাটি হলো "${correctedText}"।
 ${existingStyleNotes.length ? `আগে জানা এই লেখকের হাতের লেখার ধরন:\n- ${existingStyleNotes.join("\n- ")}\n` : ""}
-ছবিতে "${correctedText}"-এর হাতের লেখাটি ভালো করে দেখো এবং সংক্ষেপে ১ বাক্যে স্পষ্টভাবে লিখে দাও লেখকের হাতের লেখায় কোন অক্ষরের টান/বাঁক/যুক্তাক্ষর কেমন হওয়ায় এটি "${misreadText}"-এর মতো দেখাচ্ছিল। পাশাপাশি ভবিষ্যতে এই ধরনের অক্ষর চেনার জন্য সাধারণ ১টি লেখার বৈশিষ্ট্য থাকলে সেটিও উল্লেখ করো।`,
+ছবিতে "${correctedText}"-এর হাতের লেখাটি ভালো করে দেখো এবং সংক্ষেপে ১ বাক্যে স্পষ্টভাবে লিখে দাও লেখকের হাতের লেখায় কোন ${isNumericCategory ? "অঙ্কের টান/গোল অংশ/বাঁক (যেমন বাংলা ৪ বনাম ৮, ৭ বনাম ৯, ৩ বনাম ৬)" : "অক্ষরের টান/বাঁক/যুক্তাক্ষর"} কেমন হওয়ায় এটি "${misreadText}"-এর মতো দেখাচ্ছিল। পাশাপাশি ভবিষ্যতে এই লেখকের হাতের লেখা আরও নির্ভুলভাবে চেনার জন্য সাধারণ ১টি বৈশিষ্ট্য থাকলে সেটিও লেখো।`,
       mimeType: img.mimeType,
       base64Data: img.base64Data,
       schema: LEARN_HANDWRITING_SCHEMA,
@@ -847,9 +1163,30 @@ ${existingStyleNotes.length ? `আগে জানা এই লেখকের 
     });
 
     if (!result.ok) {
-      return res.status(result.status).json({ error: result.error });
+      // Raw correction & digit swap are already persisted in sharedMemory
+      return res.json({
+        handwritingNote: "",
+        styleObservation: "",
+        savedToSharedMemory: true,
+        correctionCount: sharedMemory.corrections.length,
+      });
     }
-    return res.json(result.data);
+
+    const data = result.data as { handwritingNote?: string; styleObservation?: string };
+    recordMemoryCorrection({
+      category,
+      from: misreadText,
+      to: correctedText,
+      handwritingNote: data.handwritingNote,
+      styleObservation: data.styleObservation,
+      referenceImage,
+    });
+
+    return res.json({
+      ...data,
+      savedToSharedMemory: true,
+      correctionCount: sharedMemory.corrections.length,
+    });
   } catch (err: unknown) {
     console.error("Handwriting learn error:", err);
     return res.status(500).json({ error: "হাতের লেখার ধরন বিশ্লেষণ করা যায়নি।" });
@@ -954,11 +1291,17 @@ const GREY_SCHEMA = {
 };
 
 function buildGreySystemInstruction(): string {
+  const sharedMemoryBlock = buildSharedDigitAndMemoryBlock();
+  const styleLines = (sharedMemory.styleNotes || [])
+    .slice(-15)
+    .map((s) => `- ${s.trim()}`)
+    .join("\n");
+
   return `You are an expert OCR and Bengali handwriting specialist for Bangladeshi textile dyeing & finishing **Grey Register books (গ্রে রেজিস্টার খাতা)** spanning left and right facing pages.
 
 ${BENGALI_HANDWRITING_DIGIT_GUIDE}
 
-EXACT COLUMN MAPPING FROM LEFT PAGE TO RIGHT PAGE (FOLLOW STRICTLY):
+${styleLines || sharedMemoryBlock ? `WRITER HANDWRITING MEMORY (SHARED ACROSS ALL API KEYS):\n${styleLines ? `${styleLines}\n` : ""}${sharedMemoryBlock}\n\n` : ""}EXACT COLUMN MAPPING FROM LEFT PAGE TO RIGHT PAGE (FOLLOW STRICTLY):
 LEFT PAGE:
 1. Col 1 — তারিখ (Date): Written at the far left corner (e.g. ৩০.১১.২৬ -> "30-11-26", ০১.১২.২৬ -> "01-12-26"). When rows below have blank dates, FILL FORWARD the same date downward until a new date appears! Output in English digits DD-MM-YY.
 2. Col 2 — সিরিয়াল নাম্বার (Serial Number): Next to date (e.g. ৭০৬ -> "706", ৭০৭ -> "707", ৭০৮ -> "708"). Output ONLY English digits (0-9), NEVER include "L" or "L-". Verify sequence continuity across adjacent rows (e.g., if rows read 760, 761, 782, 763 re-check row 3 — likely 762 with Bengali ৬/৮ misread; still obey actual ink if truly jumping).

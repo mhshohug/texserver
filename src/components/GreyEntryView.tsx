@@ -159,6 +159,70 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const rowPhotoFileRef = useRef<HTMLInputElement>(null);
   const rowPhotoCameraRef = useRef<HTMLInputElement>(null);
+  const originalDraftRowsRef = useRef<Map<string, Record<string, string>>>(new Map());
+
+  const rememberGreyOriginal = (rows: GreyEntryRow[]) => {
+    const map = new Map<string, Record<string, string>>();
+    for (const r of rows) {
+      map.set(r.id, {
+        date: String(r.date || "").trim(),
+        serialNumber: String(r.serialNumber || "").trim(),
+        partyName: String(r.partyName || "").trim(),
+        construction: String(r.construction || "").trim(),
+        quality: String(r.quality || "").trim(),
+        bahar: String(r.bahar || "").trim(),
+        lotYards: String(r.lotYards || "").trim(),
+        greyParty: String(r.greyParty || "").trim(),
+      });
+    }
+    originalDraftRowsRef.current = map;
+  };
+
+  const learnGreyCellEdit = (
+    row: GreyEntryRow,
+    field:
+      | "date"
+      | "serialNumber"
+      | "partyName"
+      | "construction"
+      | "quality"
+      | "bahar"
+      | "lotYards"
+      | "greyParty"
+  ) => {
+    if (subTab !== "draft" || !draftPage?.imageUrl) return;
+    const origRow = originalDraftRowsRef.current.get(row.id);
+    if (!origRow) return;
+    const fromVal = (origRow[field] || "").trim();
+    const toVal = String(row[field] ?? "").trim();
+    if (!fromVal || !toVal || fromVal === toVal) return;
+
+    origRow[field] = toVal;
+
+    const categoryMap: Record<typeof field, string> = {
+      date: "date",
+      serialNumber: "serial",
+      partyName: "party",
+      construction: "construction",
+      quality: "quality",
+      bahar: "bahar",
+      lotYards: "lotYards",
+      greyParty: "party",
+    };
+
+    void fetch("/api/learn-handwriting", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        imageBase64: draftPage.imageUrl,
+        category: categoryMap[field],
+        misreadText: fromVal,
+        correctedText: toVal,
+      }),
+    }).catch(() => {
+      // Silent background learning
+    });
+  };
 
   const currentSheetRows = editableSheetRows ?? savedGreyRows;
   const activeRows =
@@ -238,6 +302,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
         createdAt: new Date().toISOString(),
         rows: normalizedRows,
       };
+      rememberGreyOriginal(normalizedRows);
       onUpdateDraftPage(nextDraft);
       setSubTab("draft");
       setShowPhoto(true);
@@ -884,6 +949,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "date", e.target.value)
                         }
+                        onBlur={() => learnGreyCellEdit(row, "date")}
                         className="w-28 sm:w-24 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs font-mono tabular-nums text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
@@ -896,6 +962,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "serialNumber", e.target.value)
                         }
+                        onBlur={() => learnGreyCellEdit(row, "serialNumber")}
                         className="w-24 sm:w-20 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs font-mono font-bold tabular-nums text-teal-950 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
@@ -908,6 +975,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "partyName", e.target.value)
                         }
+                        onBlur={() => learnGreyCellEdit(row, "partyName")}
                         className="w-40 sm:w-36 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs font-medium text-slate-900 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
@@ -920,6 +988,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "construction", e.target.value)
                         }
+                        onBlur={() => learnGreyCellEdit(row, "construction")}
                         className="w-24 sm:w-20 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs font-mono text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
@@ -932,6 +1001,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "quality", e.target.value)
                         }
+                        onBlur={() => learnGreyCellEdit(row, "quality")}
                         className="w-28 sm:w-24 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
@@ -944,6 +1014,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "bahar", e.target.value)
                         }
+                        onBlur={() => learnGreyCellEdit(row, "bahar")}
                         className="w-20 sm:w-16 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs font-mono tabular-nums text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
@@ -957,6 +1028,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "lotYards", e.target.value)
                         }
+                        onBlur={() => learnGreyCellEdit(row, "lotYards")}
                         className="w-28 sm:w-24 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs text-right font-mono font-bold tabular-nums text-slate-900 bg-slate-50/70 focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>
@@ -969,6 +1041,7 @@ export const GreyEntryView: React.FC<GreyEntryViewProps> = ({
                         onChange={(e) =>
                           updateRowField(row.id, "greyParty", e.target.value)
                         }
+                        onBlur={() => learnGreyCellEdit(row, "greyParty")}
                         className="w-40 sm:w-36 min-h-[36px] sm:min-h-[34px] text-base sm:text-xs text-slate-800 bg-transparent focus:bg-teal-50/40 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-teal-600"
                       />
                     </td>

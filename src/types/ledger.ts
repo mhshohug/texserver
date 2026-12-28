@@ -6,6 +6,9 @@ export interface LedgerRow {
   cutPiece: number | null;
   yards: number;
   uncertain?: boolean;
+  aiOriginalMeter?: number | null;
+  aiOriginalCutPiece?: number | null;
+  aiOriginalYards?: number;
 }
 
 export interface LedgerColorGroup {
@@ -26,8 +29,10 @@ export interface LedgerParty {
   itemNote?: string;
   aiOriginalNote?: string;
   serialNumber: string;
+  aiOriginalSerial?: string;
   serialAutoFilled?: boolean;
   quality: string;
+  aiOriginalQuality?: string;
   colors: LedgerColorGroup[];
 }
 
