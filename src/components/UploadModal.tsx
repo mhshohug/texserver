@@ -17,7 +17,7 @@ async function compressImageToDataUrl(file: File): Promise<string> {
       const img = new Image();
       img.onerror = () => reject(new Error("বৈধ ছবি নির্বাচন করুন।"));
       img.onload = () => {
-        const maxDim = 2048;
+        const maxDim = 2560;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           if (width >= height) {
@@ -37,7 +37,7 @@ async function compressImageToDataUrl(file: File): Promise<string> {
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL("image/jpeg", 0.88));
+        resolve(canvas.toDataURL("image/jpeg", 0.92));
       };
       img.src = String(reader.result);
     };

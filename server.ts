@@ -18,17 +18,17 @@ interface ModelConfig {
 }
 
 // Prioritized multimodal models supporting Interactions API + JSON schema
-// High-accuracy models with medium thinking + strict timeout guards prevent both digit errors and long hangs
+// Accuracy-first: always run strongest model with HIGH thinking first; never permanently downgrade on transient errors
 const MODEL_POOL: ModelConfig[] = [
-  { id: "gemini-4-hydrogen", thinkingLevel: "medium" },
-  { id: "gemini-helium", thinkingLevel: "medium" },
-  { id: "gemini-3.5-flash-lite", thinkingLevel: "medium" },
+  { id: "gemini-4-hydrogen", thinkingLevel: "high" },
+  { id: "gemini-helium", thinkingLevel: "high" },
+  { id: "gemini-3.5-flash-lite", thinkingLevel: "high" },
 ];
 
-const MODEL_COOLDOWN_MS = 90 * 1000; // 90s cooldown for overloaded/slow models
+const MODEL_COOLDOWN_MS = 45 * 1000; // 45s temporary cooldown so server recovers quickly to gemini-4-hydrogen
 const KEY_COOLDOWN_MS = 60 * 1000; // 60s cooldown for rate-limited (429) keys
-const ATTEMPT_TIMEOUT_MS = 50 * 1000; // 50s max per single API attempt so accuracy runs cleanly without hanging
-const TOTAL_SCAN_BUDGET_MS = 120 * 1000; // 120s hard ceiling across all retries
+const ATTEMPT_TIMEOUT_MS = 90 * 1000; // 90s per attempt for deep HIGH thinking accuracy on dense Bengali pages
+const TOTAL_SCAN_BUDGET_MS = 210 * 1000; // 210s max total ceiling across retries (never 10-20 min)
 
 const aiClientCache = new Map<string, GoogleGenAI>();
 const modelCooldownUntil = new Map<string, number>();
@@ -152,13 +152,10 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 function buildOrderedModels(now: number): ModelConfig[] {
-  const preferred = MODEL_POOL.find((m) => m.id === preferredModelId) || MODEL_POOL[0];
-  const others = MODEL_POOL.filter((m) => m.id !== preferred.id);
-  const all = [preferred, ...others];
-
-  // Prioritize models NOT currently in cooldown; keep cooled-down models as last resort
-  const active = all.filter((m) => (modelCooldownUntil.get(m.id) || 0) <= now);
-  const cooled = all.filter((m) => (modelCooldownUntil.get(m.id) || 0) > now);
+  // Always respect strict accuracy priority order (gemini-4-hydrogen -> gemini-helium -> gemini-3.5-flash-lite).
+  // Temporarily cooled-down models move to the back until their 45s cooldown expires, then return to the front automatically.
+  const active = MODEL_POOL.filter((m) => (modelCooldownUntil.get(m.id) || 0) <= now);
+  const cooled = MODEL_POOL.filter((m) => (modelCooldownUntil.get(m.id) || 0) > now);
   return [...active, ...cooled];
 }
 
@@ -479,29 +476,30 @@ function sanitizeGreyPayload(data: unknown): unknown {
   };
 }
 
-const BENGALI_HANDWRITING_DIGIT_GUIDE = `BENGALI HANDWRITTEN DIGIT & CURSIVE DISAMBIGUATION (MOST CRITICAL — READ LIKE A HUMAN):
-- TWO-STEP DIGIT PROTOCOL: For every numeric field, FIRST copy the EXACT handwritten Bengali digit glyphs into its *Raw field (using Bengali ০-৯ whenever written in Bengali ink), and ONLY THEN convert to English digits (0-9) using this exact table:
+const BENGALI_HANDWRITING_DIGIT_GUIDE = `BENGALI HANDWRITTEN DIGIT, SCRIPT & LETTER ACCURACY GUIDE (100% CAREFUL HUMAN-LEVEL READING):
+- STEP 1 — DETECT SCRIPT FIRST: Look at the surrounding digits in the same column/row to see whether a number is written in Bengali digits (০-৯) or English digits (0-9). Do NOT force Bengali conversion on clearly English digits (e.g., English "60×80", "80×80", "23-12-26", "184").
+- STEP 2 — TWO-STEP DIGIT PROTOCOL: For every numeric field, FIRST copy the EXACT handwritten ink glyphs as drawn into its *Raw field (keeping Bengali ০-৯ if written in Bengali, or English 0-9 if written in English), and THEN convert to English digits (0-9) using:
   ০ = 0 | ১ = 1 | ২ = 2 | ৩ = 3 | ৪ = 4 | ৫ = 5 | ৬ = 6 | ৭ = 7 | ৮ = 8 | ৯ = 9.
-- EXACT HANDWRITTEN BENGALI GLYPH SHAPES (DO NOT CONFUSE WITH ENGLISH DIGITS!):
+- EXACT HANDWRITTEN BENGALI DIGIT SHAPES:
   * ০ (0): Small closed circle/oval.
-  * ১ (1): Small curved hook at top sweeping down-right (almost like a tiny comma/tilde tilted down).
-  * ২ (2): Looks similar to English "2" with a looping right bottom tail.
-  * ৩ (3): Top small circle/curl sweeping down into a round open right curve (like a sideways/open curl ending down-right). DO NOT confuse ৩ (3) with ৬ (6) or ২ (2).
-  * ৪ (4): MOST COMMON MISTAKE!! Handwritten Bengali "৪" literally looks like an ENGLISH FIGURE "8" (two stacked closed loops)! NEVER read a Bengali figure-8 loop as 8 — it is ALWAYS Bengali ৪ = 4!
-  * ৫ (5): Rounded top-left curve sweeping down with a bottom right curl (can resemble English "8" with open top or "৫" loop). Check carefully against ৬ and ৯!
-  * ৬ (6): Upright stroke/curve on the left descending into a wide bottom right loop/tail (different from ৩ which starts with a top round circle).
-  * ৭ (7): Looks literally like an ENGLISH "9" (closed round loop on TOP with a straight/curved tail going straight down or down-left)! NEVER read Bengali ৭ as English 9!
-  * ৮ (8): Vertical straight/slightly curved LEFT stem with a right-side curved belly/hook (looks a bit like a handwritten "b" or half-heart on the right, NOT a figure-8!).
-  * ৯ (9): Curved top arch flowing down into a tilted loop and descending right/bottom tail.
-- HIGH-CONFUSION PAIRS (re-zoom mentally on every digit!):
-  * ৪ (4) vs English 8 (figure-8 shape = 4!)
-  * ৭ (7) vs English 9 (top round circle + straight stem = 7!)
-  * ১ (1) vs ৭ (7) vs ৯ (9)
-  * ২ (2) vs ৩ (3) vs ৬ (6)
-  * ৫ (5) vs ৬ (6) vs ৯ (9)
-  * ০ (0) vs ৫ (5)
-- Fractions: ½ or ১/২ = .5, ¼ = .25, ¾ = .75. Crossed-out/corrected cells: read ONLY the final bold rewritten digit/word and ignore bleed-through ink from the reverse page.
-- Cursive Bengali letters & matra: Fast handwriting often omits/breaks মাত্রা (headline bar) and opens loops. Compare whole word shape carefully: ব/র/ক/ধ/ঘ, ম/ন/ল/ত/ণ, প/য/য়/ফ, ড/ড়/ট/ঠ/ঢ, শ/ষ/স/হ/খ, চ/ছ/জ/ঝ, and tight conjuncts/ফলা (যেমন: ক্স, ষ্ট/স্ট, শ্ট, প্ত, ন্ত, ন্দ, প্র, ক্র, ট্র, ্র, ্য).
+  * ১ (1): Small curved hook at top sweeping down-right.
+  * ২ (2): Curved top sweeping down-left then across bottom-right (similar to English "2" with bottom loop).
+  * ৩ (3): Small round circle/eye at top-left curving smoothly downward and back up-right like a bowl. Do NOT confuse ৩ (3) with ৬ (6) or ২ (2).
+  * ৪ (4): In Bengali script, handwritten "৪" looks like an ENGLISH FIGURE "8" (two stacked closed loops). When the number is in Bengali script, a figure-8 shape is ৪ (4), NOT 8!
+  * ৫ (5): Curved top-left arch turning into a rounded bottom loop with a right hook/tail. Verify carefully against ৬ and ৯ and ০!
+  * ৬ (6): Upright stroke descending on the left curving outward into an open/wide bottom-right tail (NO closed top circle like ৩).
+  * ৭ (7): Closed round circle on TOP with a single downward stroke (often looks literally like an English "9"). In Bengali script, a top circle + straight/tilted down-stroke is ৭ (7), NOT 9!
+  * ৮ (8): Straight/slightly curved LEFT vertical stem with a right-side curved belly/hook (resembles a handwritten "b" or half-heart on the right — NOT a figure-8!).
+  * ৯ (9): Curved top arch flowing down into a tilted loop and descending tail on the right/bottom.
+- HIGH-CONFUSION PAIRS (zoom carefully on ink before finalizing every digit):
+  * Bengali ৪ (4) vs English 8 | Bengali ৭ (7) vs English 9
+  * ১ (1) vs ৭ (7) vs ৯ (9) | ২ (2) vs ৩ (3) vs ৬ (6) | ৫ (5) vs ৬ (6) vs ৯ (9) | ০ (0) vs ৫ (5)
+- BENGALI LETTER & WORD ACCURACY:
+  * Read every Bengali word strictly from the actual pen ink (do NOT rush or blindly overwrite with a guessed word from memory).
+  * Check EVERY vowel sign / কার (া, ি, ী, ু, ূ, ৃ, ে, ৈ, ো, ৌ), চন্দ্রবিন্দু (ঁ), অনুস্বার (ং), বিসর্গ (ঃ), মাত্রা (headline bar), and বিন্দু/ফোঁটা (ড় vs ড, য় vs য, র vs ব).
+  * Carefully distinguish similar Bengali consonants: ব/র/ক/ধ/ঘ, ম/ন/ল/ত/ণ, প/য/য়/ফ, ড/ড়/ট/ঠ/ঢ, শ/ষ/স/হ/খ, চ/ছ/জ/ঝ, গ/প, থ/ধ.
+  * Carefully inspect conjuncts & ফলা: ক্স, ষ্ট/স্ট, শ্ট, প্ত, ন্ত, ন্দ, প্র, ক্র, ট্র, গ্র, ড্র, ল্ট, ্র, ্য, ্ব, ্ন, ্ম.
+- Fractions: ½ or ১/২ = .5, ¼ = .25, ¾ = .75. Crossed-out/corrected cells: read ONLY the final rewritten ink and ignore bleed-through from the back side of the page.
 - STRICT OUTPUT: In non-Raw numeric fields, return English digits (0-9) ONLY, never Bengali digits, and NEVER add "L" or "L-" to serialNumber.`;
 
 function buildSystemInstruction(glossary?: GlossaryInput): string {
@@ -556,9 +554,12 @@ LEDGER COLUMNS (LEFT TO RIGHT):
 6. রিজেক্ট (ignore).
 7. গজ (yards — primary quantity to sum).
 
-VERIFY EVERY ROW BEFORE OUTPUT:
-- Check arithmetic: typically yards = meter - cutPiece (or yards = meter when cutPiece is empty). If digits violate this, re-read the handwritten ink carefully (especially ৪=4 vs 8, ৩ vs ৬, ৭ vs ২, ৫ vs ৯). If genuinely ambiguous or overwritten, set "uncertain": true.
-- Keep handwritingProfile and handwritingHint ultra-brief (empty string when handwriting is clear) for speed.`;
+VERIFY EVERY SINGLE WORD & ROW BEFORE OUTPUT (ACCURACY > SPEED):
+- Take your time and inspect every Bengali word letter-by-letter (matra, kar-signs, dots, conjuncts). Never misread a party name or color name just to match a guess.
+- Check arithmetic on every row: typically yards = meter - cutPiece (or yards = meter when cutPiece is empty). If digits violate this, re-examine the actual ink of meter, cutPiece, and yards digit-by-digit before finalizing!
+- If a handwritten subtotal/total is visible under a color or party block, sum your extracted yards and verify against it to catch any single misread digit.
+- If a cell is genuinely smudged, crossed-out, or ambiguous after re-reading, set "uncertain": true instead of guessing silently.
+- Keep handwritingProfile and handwritingHint concise and factual (empty string when handwriting is clear).`;
 }
 
 function buildAnalyzePromptText(): string {
@@ -690,7 +691,7 @@ async function runVisionWithPool(params: {
 
         const parsed = JSON.parse(rawText);
 
-        // Promote this healthy, fast model & key so subsequent requests start here immediately
+        // Record last healthy model for status display, but NEVER permanently downgrade MODEL_POOL priority
         preferredModelId = modelConfig.id;
         preferredKeyIndex = kIdx;
         modelCooldownUntil.delete(modelConfig.id);
@@ -842,7 +843,7 @@ ${existingStyleNotes.length ? `আগে জানা এই লেখকের 
       mimeType: img.mimeType,
       base64Data: img.base64Data,
       schema: LEARN_HANDWRITING_SCHEMA,
-      thinkingLevelOverride: "low",
+      thinkingLevelOverride: "medium",
     });
 
     if (!result.ok) {
