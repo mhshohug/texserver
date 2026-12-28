@@ -18,17 +18,17 @@ interface ModelConfig {
 }
 
 // Prioritized multimodal models supporting Interactions API + JSON schema
-// Fast low-thinking order cuts OCR scan time drastically while keeping Bengali handwriting accuracy
+// High-accuracy models with medium thinking + strict timeout guards prevent both digit errors and long hangs
 const MODEL_POOL: ModelConfig[] = [
-  { id: "gemini-helium", thinkingLevel: "low" },
-  { id: "gemini-3.5-flash-lite", thinkingLevel: "low" },
-  { id: "gemini-4-hydrogen", thinkingLevel: "low" },
+  { id: "gemini-4-hydrogen", thinkingLevel: "medium" },
+  { id: "gemini-helium", thinkingLevel: "medium" },
+  { id: "gemini-3.5-flash-lite", thinkingLevel: "medium" },
 ];
 
 const MODEL_COOLDOWN_MS = 90 * 1000; // 90s cooldown for overloaded/slow models
 const KEY_COOLDOWN_MS = 60 * 1000; // 60s cooldown for rate-limited (429) keys
-const ATTEMPT_TIMEOUT_MS = 35 * 1000; // 35s max per single API attempt so a hung call never stalls
-const TOTAL_SCAN_BUDGET_MS = 95 * 1000; // 95s hard ceiling across all retries
+const ATTEMPT_TIMEOUT_MS = 50 * 1000; // 50s max per single API attempt so accuracy runs cleanly without hanging
+const TOTAL_SCAN_BUDGET_MS = 120 * 1000; // 120s hard ceiling across all retries
 
 const aiClientCache = new Map<string, GoogleGenAI>();
 const modelCooldownUntil = new Map<string, number>();
@@ -182,9 +182,14 @@ function buildOrderedKeyIndices(keys: string[], now: number): number[] {
 const LEDGER_SCHEMA = {
   type: "object",
   properties: {
+    dateRaw: {
+      type: "string",
+      description:
+        "Exact handwritten date glyphs as written on the page (keep Bengali digits ০-৯ if written in Bengali), e.g. '২৩-১২-২৬' or '23-12-26'.",
+    },
     date: {
       type: "string",
-      description: "The date written at the top of the ledger page in English digits (0-9), e.g. 23-12-26.",
+      description: "The same date converted strictly to English digits (0-9), e.g. 23-12-26.",
     },
     handwritingProfile: {
       type: "string",
@@ -209,9 +214,19 @@ const LEDGER_SCHEMA = {
             type: "string",
             description: "Ultra-short (3-5 words) Bengali clue only if strokes are tricky; otherwise empty string ''.",
           },
+          serialNumberRaw: {
+            type: "string",
+            description:
+              "Exact handwritten serial glyphs written below the party name (keep Bengali digits ০-৯ if written in Bengali, e.g. '৬৯০' or '749'). Empty string if missing.",
+          },
           serialNumber: {
             type: "string",
-            description: "Numeric serial number written below the party name in English digits ONLY and WITHOUT any 'L' or 'L-' prefix (e.g. '690', '749', '729'). Empty string if missing.",
+            description: "Numeric serial number converted strictly to English digits (0-9) ONLY and WITHOUT any 'L' or 'L-' prefix (e.g. '690', '749', '729'). Empty string if missing.",
+          },
+          qualityRaw: {
+            type: "string",
+            description:
+              "Exact handwritten quality glyphs from the second column (e.g. '৫০×৫০', '৬০×৮০'). Empty string if missing.",
           },
           quality: {
             type: "string",
@@ -237,24 +252,39 @@ const LEDGER_SCHEMA = {
                   items: {
                     type: "object",
                     properties: {
+                      meterRaw: {
+                        type: ["string", "null"],
+                        description:
+                          "FIRST copy exact handwritten ink glyphs of মিটার column (keep Bengali digits ০-৯ as drawn on paper, e.g. '৩৪৫'). Null if blank.",
+                      },
                       meter: {
                         type: ["number", "null"],
-                        description: "Middle column value (মিটার), NOT summed into yards.",
+                        description: "Middle column value (মিটার) converted to English number, NOT summed into yards.",
+                      },
+                      cutPieceRaw: {
+                        type: ["string", "null"],
+                        description:
+                          "FIRST copy exact handwritten ink glyphs of কাট পিছ column (keep Bengali digits ০-৯ as drawn on paper, e.g. '৬'). Null if blank.",
                       },
                       cutPiece: {
                         type: ["number", "null"],
-                        description: "Cut piece count from কাট পিছ column if written, else null.",
+                        description: "Cut piece count from কাট পিছ column converted to English number if written, else null.",
+                      },
+                      yardsRaw: {
+                        type: "string",
+                        description:
+                          "FIRST copy exact handwritten ink glyphs of গজ column (keep Bengali digits ০-৯ as drawn on paper, e.g. '৩৩৯', '৪২৫'). Never skip straight to English digits.",
                       },
                       yards: {
                         type: "number",
-                        description: "Rightmost column value (গজ / Yards) which must be summed.",
+                        description: "Rightmost column value (গজ / Yards) converted strictly from yardsRaw using ০=0,১=1,২=2,৩=3,৪=4,৫=5,৬=6,৭=7,৮=8,৯=9.",
                       },
                       uncertain: {
                         type: "boolean",
                         description: "True if the handwriting for this row is ambiguous or crossed out.",
                       },
                     },
-                    required: ["yards", "uncertain"],
+                    required: ["meterRaw", "cutPieceRaw", "yardsRaw", "yards", "uncertain"],
                   },
                 },
               },
@@ -262,11 +292,19 @@ const LEDGER_SCHEMA = {
             },
           },
         },
-        required: ["partyName", "itemNote", "serialNumber", "quality", "colors"],
+        required: [
+          "partyName",
+          "itemNote",
+          "serialNumberRaw",
+          "serialNumber",
+          "qualityRaw",
+          "quality",
+          "colors",
+        ],
       },
     },
   },
-  required: ["date", "parties"],
+  required: ["dateRaw", "date", "parties"],
 };
 
 const LEARN_HANDWRITING_SCHEMA = {
@@ -323,20 +361,93 @@ function normalizeSerialServer(value: unknown): string {
     .trim();
 }
 
+function hasBengaliDigits(value: unknown): boolean {
+  return typeof value === "string" && /[০-৯]/.test(value);
+}
+
+function parseRawNumberServer(raw: unknown): number | null {
+  if (typeof raw !== "string") return null;
+  let cleaned = normalizeDigitsServer(raw)
+    .replace(/½/g, ".5")
+    .replace(/1\s*\/\s*2/g, ".5")
+    .replace(/¼/g, ".25")
+    .replace(/¾/g, ".75")
+    .replace(/[,،\s]/g, "")
+    .trim();
+  if (!cleaned) return null;
+  // Normalize mixed trailing fraction like "36.5." or stray dot
+  cleaned = cleaned.replace(/\.+$/, "");
+  if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : null;
+}
+
+function resolveNumericField(raw: unknown, fallback: unknown, allowNull: boolean): number | null {
+  if (raw === null || raw === undefined || String(raw).trim() === "") {
+    if (typeof fallback === "number" && Number.isFinite(fallback)) return fallback;
+    return allowNull ? null : 0;
+  }
+  const parsedRaw = parseRawNumberServer(raw);
+  if (parsedRaw !== null && (hasBengaliDigits(raw) || typeof fallback !== "number" || !Number.isFinite(fallback))) {
+    return parsedRaw;
+  }
+  if (parsedRaw !== null) {
+    return parsedRaw;
+  }
+  if (typeof fallback === "number" && Number.isFinite(fallback)) return fallback;
+  return allowNull ? null : 0;
+}
+
+function resolveStringFromRaw(raw: unknown, fallback: unknown): string {
+  const rawStr = typeof raw === "string" ? raw.trim() : "";
+  const fbStr = typeof fallback === "string" ? fallback.trim() : String(fallback ?? "").trim();
+  if (rawStr && (hasBengaliDigits(rawStr) || !fbStr)) {
+    return normalizeDigitsServer(rawStr).trim();
+  }
+  return normalizeDigitsServer(fbStr || rawStr).trim();
+}
+
 function sanitizeLedgerPayload(data: unknown): unknown {
   if (!data || typeof data !== "object") return data;
   const obj = data as Record<string, unknown>;
+  const { dateRaw, ...restTop } = obj;
   const parties = Array.isArray(obj.parties) ? obj.parties : [];
   return {
-    ...obj,
-    date: normalizeDigitsServer(obj.date).trim(),
+    ...restTop,
+    date: resolveStringFromRaw(dateRaw, obj.date),
     parties: parties.map((rawParty) => {
       if (!rawParty || typeof rawParty !== "object") return rawParty;
       const party = rawParty as Record<string, unknown>;
+      const { serialNumberRaw, qualityRaw, ...restParty } = party;
+      const colors = Array.isArray(party.colors) ? party.colors : [];
       return {
-        ...party,
-        serialNumber: normalizeSerialServer(party.serialNumber),
-        quality: normalizeDigitsServer(party.quality).trim(),
+        ...restParty,
+        serialNumber: normalizeSerialServer(
+          resolveStringFromRaw(serialNumberRaw, party.serialNumber)
+        ),
+        quality: resolveStringFromRaw(qualityRaw, party.quality),
+        colors: colors.map((rawColor) => {
+          if (!rawColor || typeof rawColor !== "object") return rawColor;
+          const color = rawColor as Record<string, unknown>;
+          const rows = Array.isArray(color.rows) ? color.rows : [];
+          return {
+            ...color,
+            rows: rows.map((rawRow) => {
+              if (!rawRow || typeof rawRow !== "object") return rawRow;
+              const row = rawRow as Record<string, unknown>;
+              const { meterRaw, cutPieceRaw, yardsRaw, ...restRow } = row;
+              const meterVal = resolveNumericField(meterRaw, row.meter, true);
+              const cutVal = resolveNumericField(cutPieceRaw, row.cutPiece, true);
+              const yardsVal = resolveNumericField(yardsRaw, row.yards, false) ?? 0;
+              return {
+                ...restRow,
+                meter: meterVal,
+                cutPiece: cutVal,
+                yards: yardsVal,
+              };
+            }),
+          };
+        }),
       };
     }),
   };
@@ -351,26 +462,47 @@ function sanitizeGreyPayload(data: unknown): unknown {
     rows: rows.map((rawRow) => {
       if (!rawRow || typeof rawRow !== "object") return rawRow;
       const row = rawRow as Record<string, unknown>;
+      const { dateRaw, serialRaw, constructionRaw, baharRaw, lotRaw, ...restRow } = row;
       return {
-        ...row,
-        date: normalizeDigitsServer(row.date).trim(),
-        serialNumber: normalizeSerialServer(row.serialNumber),
-        construction: normalizeDigitsServer(row.construction)
+        ...restRow,
+        date: resolveStringFromRaw(dateRaw, row.date),
+        serialNumber: normalizeSerialServer(
+          resolveStringFromRaw(serialRaw, row.serialNumber)
+        ),
+        construction: resolveStringFromRaw(constructionRaw, row.construction)
           .replace(/[xX*/]/g, "×")
           .trim(),
-        bahar: normalizeDigitsServer(row.bahar).replace(/½/g, ".5").trim(),
+        bahar: resolveStringFromRaw(baharRaw, row.bahar).replace(/½/g, ".5").trim(),
+        lotYards: resolveNumericField(lotRaw, row.lotYards, false) ?? 0,
       };
     }),
   };
 }
 
-const BENGALI_HANDWRITING_DIGIT_GUIDE = `BENGALI HANDWRITTEN DIGIT & CURSIVE DISAMBIGUATION (CRITICAL):
-- Digit glyphs: ০=0, ১=1, ২=2, ৩=3, ৪=4, ৫=5, ৬=6, ৭=7, ৮=8, ৯=9.
-- MOST COMMON HUMAN MISTAKE: Handwritten Bengali "৪" (4) literally looks like an English figure "8"! Always treat a Bengali-style figure-8 loop in a Bengali khata as 4 unless the whole line clearly uses English numerals.
-- Other high-confusion pairs: ১ (1) vs ৭ (7) vs ৯ (9); ২ (2) vs ৩ (3); ৩ (3) vs ৬ (6); ৪ (4) vs ৮ (8); ৫ (5) vs ৬ (6) vs ৯ (9); ০ (0) vs ৫ (5).
+const BENGALI_HANDWRITING_DIGIT_GUIDE = `BENGALI HANDWRITTEN DIGIT & CURSIVE DISAMBIGUATION (MOST CRITICAL — READ LIKE A HUMAN):
+- TWO-STEP DIGIT PROTOCOL: For every numeric field, FIRST copy the EXACT handwritten Bengali digit glyphs into its *Raw field (using Bengali ০-৯ whenever written in Bengali ink), and ONLY THEN convert to English digits (0-9) using this exact table:
+  ০ = 0 | ১ = 1 | ২ = 2 | ৩ = 3 | ৪ = 4 | ৫ = 5 | ৬ = 6 | ৭ = 7 | ৮ = 8 | ৯ = 9.
+- EXACT HANDWRITTEN BENGALI GLYPH SHAPES (DO NOT CONFUSE WITH ENGLISH DIGITS!):
+  * ০ (0): Small closed circle/oval.
+  * ১ (1): Small curved hook at top sweeping down-right (almost like a tiny comma/tilde tilted down).
+  * ২ (2): Looks similar to English "2" with a looping right bottom tail.
+  * ৩ (3): Top small circle/curl sweeping down into a round open right curve (like a sideways/open curl ending down-right). DO NOT confuse ৩ (3) with ৬ (6) or ২ (2).
+  * ৪ (4): MOST COMMON MISTAKE!! Handwritten Bengali "৪" literally looks like an ENGLISH FIGURE "8" (two stacked closed loops)! NEVER read a Bengali figure-8 loop as 8 — it is ALWAYS Bengali ৪ = 4!
+  * ৫ (5): Rounded top-left curve sweeping down with a bottom right curl (can resemble English "8" with open top or "৫" loop). Check carefully against ৬ and ৯!
+  * ৬ (6): Upright stroke/curve on the left descending into a wide bottom right loop/tail (different from ৩ which starts with a top round circle).
+  * ৭ (7): Looks literally like an ENGLISH "9" (closed round loop on TOP with a straight/curved tail going straight down or down-left)! NEVER read Bengali ৭ as English 9!
+  * ৮ (8): Vertical straight/slightly curved LEFT stem with a right-side curved belly/hook (looks a bit like a handwritten "b" or half-heart on the right, NOT a figure-8!).
+  * ৯ (9): Curved top arch flowing down into a tilted loop and descending right/bottom tail.
+- HIGH-CONFUSION PAIRS (re-zoom mentally on every digit!):
+  * ৪ (4) vs English 8 (figure-8 shape = 4!)
+  * ৭ (7) vs English 9 (top round circle + straight stem = 7!)
+  * ১ (1) vs ৭ (7) vs ৯ (9)
+  * ২ (2) vs ৩ (3) vs ৬ (6)
+  * ৫ (5) vs ৬ (6) vs ৯ (9)
+  * ০ (0) vs ৫ (5)
 - Fractions: ½ or ১/২ = .5, ¼ = .25, ¾ = .75. Crossed-out/corrected cells: read ONLY the final bold rewritten digit/word and ignore bleed-through ink from the reverse page.
 - Cursive Bengali letters & matra: Fast handwriting often omits/breaks মাত্রা (headline bar) and opens loops. Compare whole word shape carefully: ব/র/ক/ধ/ঘ, ম/ন/ল/ত/ণ, প/য/য়/ফ, ড/ড়/ট/ঠ/ঢ, শ/ষ/স/হ/খ, চ/ছ/জ/ঝ, and tight conjuncts/ফলা (যেমন: ক্স, ষ্ট/স্ট, শ্ট, প্ত, ন্ত, ন্দ, প্র, ক্র, ট্র, ্র, ্য).
-- STRICT OUTPUT: Return ALL numeric fields (date, serial, quality, construction, bahar, meter, cutPiece, yards, lotYards) strictly in English digits (0-9) ONLY, never Bengali digits, and NEVER add "L" or "L-" to serialNumber.`;
+- STRICT OUTPUT: In non-Raw numeric fields, return English digits (0-9) ONLY, never Bengali digits, and NEVER add "L" or "L-" to serialNumber.`;
 
 function buildSystemInstruction(glossary?: GlossaryInput): string {
   const parties = glossary?.knownParties?.length
@@ -430,7 +562,7 @@ VERIFY EVERY ROW BEFORE OUTPUT:
 }
 
 function buildAnalyzePromptText(): string {
-  return `এই হাতে লেখা বাংলা কাপড়ের খাতার পাতাটি দ্রুত ও নিখুঁতভাবে পড়ে JSON দাও। সিস্টেম নির্দেশনার হাতের লেখা ও বাংলা অঙ্কের নিয়ম (বিশেষ করে বাংলা ৪ = ইংরেজি 4, যুক্তাক্ষর, ও মিটার - কাট পিছ = গজ যাচাই) অনুসরণ করো; সন্দেহ থাকলে uncertain: true দাও। সব সংখ্যা অবশ্যই ইংরেজি ডিজিটে (0-9) এবং সিরিয়ালে L/L- ছাড়া দেবে।`;
+  return `এই হাতে লেখা বাংলা কাপড়ের খাতার পাতাটি অত্যন্ত সতর্কতা ও নির্ভুলতার সাথে মানুষের মতো পড়ে JSON দাও। প্রতিটি সংখ্যার জন্য আগে *Raw ঘরে কাগজে লেখা আসল বাংলা অঙ্ক (০-৯) হুবহু কপি করো (বিশেষ করে বাংলা ৪ দেখতে ইংরেজি 8-এর মতো, বাংলা ৭ দেখতে ইংরেজি 9-এর মতো, এবং বাংলা ৮-এর বামে সোজা দাগ থাকে)। এরপর মিটার - কাট পিছ = গজ হিসাব মিলিয়ে প্রতিটি সংখ্যা যাচাই করো; সন্দেহ থাকলে uncertain: true দাও। সাধারণ সংখ্যা ঘরগুলোতে ইংরেজি ডিজিট (0-9) এবং সিরিয়ালে L/L- ছাড়া দেবে।`;
 }
 
 function extractImageFromBody(body: Record<string, unknown>): {
@@ -733,20 +865,35 @@ const GREY_SCHEMA = {
       items: {
         type: "object",
         properties: {
+          dateRaw: {
+            type: "string",
+            description:
+              "FIRST copy exact handwritten date glyphs from leftmost column (keep Bengali digits ০-৯ if written in Bengali, e.g. '৩০.১১.২৬'). Carry forward downward for blank date rows.",
+          },
           date: {
             type: "string",
             description:
-              "Date from leftmost column in English digits DD-MM-YY (e.g. 30-11-26, 01-12-26). Carry forward the date downward for blank date rows until a new date appears.",
+              "Date from leftmost column converted strictly to English digits DD-MM-YY (e.g. 30-11-26, 01-12-26). Carry forward the date downward for blank date rows until a new date appears.",
+          },
+          serialRaw: {
+            type: "string",
+            description:
+              "FIRST copy exact handwritten serial glyphs from the 2nd column on the left page (keep Bengali digits ০-৯, e.g. '৭০৬').",
           },
           serialNumber: {
             type: "string",
             description:
-              "Serial number from the 2nd column on the left page in English digits ONLY without 'L-' (e.g. '706', '707', '708').",
+              "Serial number from the 2nd column on the left page converted strictly to English digits (0-9) ONLY without 'L-' (e.g. '706', '707', '708').",
           },
           partyName: {
             type: "string",
             description:
               "Party name from the 4th column on the left page (e.g. লিউজা, পাকিজা, কটন ফেয়ার, রবিন টেক্সটাইল, ড্রীম ফেব্রিক্স). Note: SKIP the 3rd challan/number column completely.",
+          },
+          constructionRaw: {
+            type: "string",
+            description:
+              "FIRST copy exact handwritten construction glyphs from the 6th column on the left page (keep Bengali digits ০-৯, e.g. '৫০×৫০', '৬০×৮০').",
           },
           construction: {
             type: "string",
@@ -758,15 +905,25 @@ const GREY_SCHEMA = {
             description:
               "Fabric quality written in the 7th column on the left page (e.g. সালোয়ার, ওড়না, পপলিন, ভয়েল, বডি). Leave empty string '' if that cell is blank—do NOT fill down from above.",
           },
+          baharRaw: {
+            type: "string",
+            description:
+              "FIRST copy exact handwritten cloth width glyphs from the narrow leftmost column on the right page (keep Bengali digits ০-৯, e.g. '৪১', '৩৬½'). Empty string '' if blank.",
+          },
           bahar: {
             type: "string",
             description:
               "Cloth width (বহর) from the narrow leftmost column on the right page in English digits (e.g. '41', '47', '44', '37', '36.5', '42'). Leave empty string '' if that cell is blank—do NOT fill down from above.",
           },
+          lotRaw: {
+            type: "string",
+            description:
+              "FIRST copy exact handwritten Lot yardage glyphs from the 3rd column on the right page (keep Bengali digits ০-৯ as drawn, e.g. '১০৩৯৫', '৩৪৪৩০'). SKIP the 2nd piece-count column.",
+          },
           lotYards: {
             type: "number",
             description:
-              "Grey Lot yardage number (লট) from the 3rd column on the right page (large numbers like 10395, 34430, 14870, 8082). Note: SKIP the 2nd piece-count column (55, 164, 62, 47, 59, etc.) right before Lot.",
+              "Grey Lot yardage number (লট) converted strictly from lotRaw using ০=0,১=1,২=2,৩=3,৪=4,৫=5,৬=6,৭=7,৮=8,৯=9.",
           },
           greyParty: {
             type: "string",
@@ -775,12 +932,17 @@ const GREY_SCHEMA = {
           },
         },
         required: [
+          "dateRaw",
           "date",
+          "serialRaw",
           "serialNumber",
           "partyName",
+          "constructionRaw",
           "construction",
           "quality",
+          "baharRaw",
           "bahar",
+          "lotRaw",
           "lotYards",
           "greyParty",
         ],
@@ -825,7 +987,7 @@ app.post("/api/analyze-grey", async (req, res) => {
     const result = await runVisionWithPool({
       systemInstruction: buildGreySystemInstruction(),
       promptText:
-        "এই দুই পৃষ্ঠার গ্রে রেজিস্টার খাতার প্রতিটি সারি দ্রুত ও নিখুঁতভাবে বাম থেকে ডান পর্যন্ত নির্ধারিত কলাম অনুযায়ী পড়ো। বাংলা ৪ কে ইংরেজি 8 ভুল করো না, সিরিয়াল ক্রম মিলিয়ে যাচাই করো, তারিখ নিচে নামিয়ে পূরণ করো, কোয়ালিটি ও বহর ফাঁকা থাকলে ফাঁকা রাখো, বাদ দেওয়া কলাম সম্পূর্ণ বাদ দাও, গ্রে ঘরে ডট/কমা থাকলে উপরের নাম বসাও, এবং সব সংখ্যা ইংরেজি ডিজিটে (0-9) ও L ছাড়া দাও।",
+        "এই দুই পৃষ্ঠার গ্রে রেজিস্টার খাতার প্রতিটি সারি অত্যন্ত সতর্কতা ও নির্ভুলতার সাথে মানুষের মতো বাম থেকে ডান পর্যন্ত নির্ধারিত কলাম অনুযায়ী পড়ো। প্রতিটি সংখ্যার আগে *Raw ঘরে কাগজের আসল বাংলা অঙ্ক (০-৯) হুবহু কপি করো (বাংলা ৪ = ইংরেজি 8-এর মতো, বাংলা ৭ = ইংরেজি 9-এর মতো, বাংলা ৮-এর বামে সোজা দাগ থাকে)। সিরিয়াল ক্রম মিলিয়ে যাচাই করো, তারিখ নিচে নামিয়ে পূরণ করো, কোয়ালিটি ও বহর ফাঁকা থাকলে ফাঁকা রাখো, বাদ দেওয়া কলাম সম্পূর্ণ বাদ দাও, গ্রে ঘরে ডট/কমা থাকলে উপরের নাম বসাও, এবং সাধারণ সংখ্যা ঘরে ইংরেজি ডিজিট (0-9) ও L ছাড়া দাও।",
       mimeType: img.mimeType,
       base64Data: img.base64Data,
       schema: GREY_SCHEMA,
