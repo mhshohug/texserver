@@ -32,7 +32,9 @@ interface MemorySummary {
   trainingPairs: Array<{
     id: string;
     label: string;
+    imageDataUrl?: string;
     groundTruthPreview: string;
+    groundTruthText?: string;
     extractedRules: string[];
     createdAt: string;
   }>;
@@ -76,6 +78,7 @@ async function compressBrainImage(file: File, maxDim: number, quality: number): 
 interface GlossaryViewProps {
   glossary: LearningGlossary;
   digitMode: DigitMode;
+  memoryVersion?: number;
   onAddCorrectionRule: (
     category: GlossaryCategory,
     from: string,
@@ -93,6 +96,7 @@ interface GlossaryViewProps {
 export const GlossaryView: React.FC<GlossaryViewProps> = ({
   glossary,
   digitMode,
+  memoryVersion = 0,
   onAddCorrectionRule,
   onDeleteCorrectionRule,
   onAddKnownWord,
@@ -121,6 +125,11 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
   const [isTraining, setIsTraining] = useState(false);
   const [trainMessage, setTrainMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [extractedPreview, setExtractedPreview] = useState<string[]>([]);
+  const [expandedPairId, setExpandedPairId] = useState<string | null>(null);
+  const [previewPairImage, setPreviewPairImage] = useState<{
+    label: string;
+    imageDataUrl: string;
+  } | null>(null);
 
   const origInputRef = useRef<HTMLInputElement>(null);
   const markedInputRef = useRef<HTMLInputElement>(null);
@@ -136,7 +145,7 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
       .catch(() => {
         // Ignore
       });
-  }, []);
+  }, [memoryVersion]);
 
   const handleSelectOrigPhoto = async (file: File) => {
     try {
@@ -658,40 +667,171 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
         )}
 
         {memorySummary && memorySummary.trainingPairs.length > 0 && (
-          <div className="pt-2 border-t border-slate-100 space-y-2">
+          <div className="pt-3 border-t border-slate-100 space-y-2.5">
             <h3 className="text-xs font-semibold text-slate-800">
-              সংরক্ষিত ট্রেনিং উদাহরণ ({memorySummary.trainingPairs.length}/3)
+              সংরক্ষিত ট্রেনিং উদাহরণ ({memorySummary.trainingPairs.length}/6) — ছবিসহ
             </h3>
-            <div className="space-y-1.5">
-              {memorySummary.trainingPairs.map((tp) => (
-                <div
-                  key={tp.id}
-                  className="flex items-start justify-between gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="font-semibold text-slate-900">{tp.label}</div>
-                    {tp.extractedRules.length > 0 ? (
-                      <div className="text-slate-600 break-words">
-                        {tp.extractedRules.slice(0, 2).join(" • ")}
+            <div className="space-y-2.5">
+              {memorySummary.trainingPairs.map((tp) => {
+                const isExpanded = expandedPairId === tp.id;
+                const dateLabel = tp.createdAt
+                  ? new Date(tp.createdAt).toLocaleString("en-GB", {
+                      day: "2-digit",
+                      month: "2-digit",
+                      year: "2-digit",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })
+                  : "";
+                return (
+                  <div
+                    key={tp.id}
+                    className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2"
+                  >
+                    <div className="flex items-start gap-3">
+                      {tp.imageDataUrl ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewPairImage({
+                              label: tp.label,
+                              imageDataUrl: tp.imageDataUrl!,
+                            })
+                          }
+                          title="বড় করে ছবি দেখুন"
+                          className="w-16 h-20 sm:w-20 sm:h-24 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0 cursor-pointer hover:ring-2 hover:ring-teal-500/40 transition-all"
+                        >
+                          <img
+                            src={tp.imageDataUrl}
+                            alt={tp.label}
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      ) : (
+                        <div className="w-16 h-20 sm:w-20 sm:h-24 rounded-lg border border-dashed border-slate-300 bg-white flex flex-col items-center justify-center text-[10px] text-slate-400 shrink-0 text-center px-1">
+                          <FileJson className="w-4 h-4 mb-1" aria-hidden="true" />
+                          <span>শুধু JSON</span>
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 break-words">
+                              {tp.label}
+                            </div>
+                            {dateLabel && (
+                              <div className="text-[10px] font-mono text-slate-500">
+                                {dateLabel}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteTrainingPair(tp.id)}
+                            aria-label="ট্রেনিং উদাহরণ মুছুন"
+                            className="min-h-[32px] min-w-[32px] flex items-center justify-center text-slate-400 hover:text-red-600 rounded-lg cursor-pointer shrink-0 -mr-1 -mt-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        {tp.extractedRules.length > 0 ? (
+                          <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-700 leading-relaxed">
+                            {(isExpanded
+                              ? tp.extractedRules
+                              : tp.extractedRules.slice(0, 3)
+                            ).map((r, idx) => (
+                              <li key={idx} className="break-words">
+                                {r}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <div className="text-[11px] text-slate-500 break-words line-clamp-2">
+                            {tp.groundTruthPreview}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                          {tp.imageDataUrl && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewPairImage({
+                                  label: tp.label,
+                                  imageDataUrl: tp.imageDataUrl!,
+                                })
+                              }
+                              className="text-[11px] font-semibold text-teal-700 hover:text-teal-900 cursor-pointer"
+                            >
+                              ছবি বড় করে দেখুন
+                            </button>
+                          )}
+                          {(tp.groundTruthText || tp.extractedRules.length > 3) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedPairId(isExpanded ? null : tp.id)
+                              }
+                              className="text-[11px] font-semibold text-indigo-700 hover:text-indigo-900 cursor-pointer"
+                            >
+                              {isExpanded
+                                ? "সংক্ষিপ্ত করুন"
+                                : "সব শেখানো তথ্য / JSON দেখুন"}
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    ) : (
-                      <div className="text-slate-500 truncate">{tp.groundTruthPreview}</div>
+                    </div>
+
+                    {isExpanded && tp.groundTruthText && (
+                      <pre className="p-2.5 bg-white border border-slate-200 rounded-lg text-[10px] font-mono text-slate-700 whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
+                        {tp.groundTruthText}
+                      </pre>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteTrainingPair(tp.id)}
-                    aria-label="ট্রেনিং উদাহরণ মুছুন"
-                    className="min-h-[32px] min-w-[32px] flex items-center justify-center text-slate-400 hover:text-red-600 rounded-lg cursor-pointer shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
       </section>
+
+      {previewPairImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPreviewPairImage(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/75 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl border border-slate-200"
+          >
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+              <p className="text-sm font-bold text-slate-900 truncate">
+                {previewPairImage.label}
+              </p>
+              <button
+                type="button"
+                onClick={() => setPreviewPairImage(null)}
+                aria-label="বন্ধ করুন"
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-3 bg-slate-100 max-h-[75vh] overflow-auto flex justify-center">
+              <img
+                src={previewPairImage.imageDataUrl}
+                alt={previewPairImage.label}
+                className="max-w-full h-auto rounded-lg object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add Known Words Directly to Vocabulary */}
       <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">

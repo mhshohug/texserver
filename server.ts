@@ -82,7 +82,7 @@ function loadHandwritingMemory(): SharedHandwritingMemory {
         ? parsed.referencePages.slice(-2)
         : [],
       trainingPairs: Array.isArray(parsed.trainingPairs)
-        ? parsed.trainingPairs.slice(-3)
+        ? parsed.trainingPairs.slice(-6)
         : [],
     };
   } catch {
@@ -963,7 +963,8 @@ async function runVisionWithPool(params: {
 
   let attachedCount = 0;
   if (params.trainingPairs && params.trainingPairs.length > 0) {
-    const latestPairs = params.trainingPairs.slice(-2);
+    const withImages = params.trainingPairs.filter((tp) => Boolean(tp.base64Data && tp.mimeType));
+    const latestPairs = withImages.slice(-2);
     for (let i = 0; i < latestPairs.length && attachedCount < 2; i++) {
       const tp = latestPairs[i];
       const gtSnippet = tp.groundTruthText
@@ -1192,13 +1193,21 @@ function buildMemorySummaryPayload() {
       .sort((a, b) => b[1] - a[1])
       .slice(0, 12)
       .map(([pair, count]) => ({ pair, count })),
-    trainingPairs: sharedMemory.trainingPairs.map((tp) => ({
-      id: tp.id,
-      label: tp.label,
-      groundTruthPreview: tp.groundTruthText.slice(0, 180),
-      extractedRules: tp.extractedRules,
-      createdAt: tp.createdAt,
-    })),
+    trainingPairs: sharedMemory.trainingPairs
+      .slice()
+      .reverse()
+      .map((tp) => ({
+        id: tp.id,
+        label: tp.label,
+        imageDataUrl:
+          tp.base64Data && tp.mimeType
+            ? `data:${tp.mimeType};base64,${tp.base64Data}`
+            : "",
+        groundTruthPreview: tp.groundTruthText.slice(0, 240),
+        groundTruthText: tp.groundTruthText.slice(0, 3000),
+        extractedRules: tp.extractedRules,
+        createdAt: tp.createdAt,
+      })),
   };
 }
 
@@ -1271,15 +1280,15 @@ app.post("/api/handwriting-memory/import", (req, res) => {
         }
       }
       if (Array.isArray(obj.trainingPairs)) {
-        for (const tp of obj.trainingPairs.slice(-3)) {
-          if (tp && typeof tp === "object" && tp.base64Data && tp.mimeType) {
+        for (const tp of obj.trainingPairs.slice(-6)) {
+          if (tp && typeof tp === "object" && (tp.base64Data || tp.groundTruthText)) {
             if (!sharedMemory.trainingPairs.some((x) => x.id === tp.id)) {
               sharedMemory.trainingPairs.push({
                 id: String(tp.id || `tp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
                 label: String(tp.label || "Imported example"),
-                mimeType: String(tp.mimeType),
-                base64Data: String(tp.base64Data),
-                groundTruthText: String(tp.groundTruthText || "").slice(0, 4000),
+                mimeType: String(tp.mimeType || ""),
+                base64Data: String(tp.base64Data || ""),
+                groundTruthText: String(tp.groundTruthText || "").slice(0, 5000),
                 extractedRules: Array.isArray(tp.extractedRules)
                   ? tp.extractedRules.map(String).slice(0, 12)
                   : [],
@@ -1288,8 +1297,8 @@ app.post("/api/handwriting-memory/import", (req, res) => {
             }
           }
         }
-        if (sharedMemory.trainingPairs.length > 3) {
-          sharedMemory.trainingPairs = sharedMemory.trainingPairs.slice(-3);
+        if (sharedMemory.trainingPairs.length > 6) {
+          sharedMemory.trainingPairs = sharedMemory.trainingPairs.slice(-6);
         }
       }
       saveHandwritingMemory();
@@ -1334,12 +1343,12 @@ app.post("/api/train-ai-brain", async (req, res) => {
     const refCompactImg = parseDataUrlImage(body.compactOriginalBase64) || origImg;
     const markedImg = parseDataUrlImage(body.markedImageBase64);
 
-    if (!origImg) {
+    if (!origImg && !groundTruthText) {
       return res.status(400).json({
-        error: "অনুগ্রহ করে ১ নম্বর ছবি (আসল খাতার ছবি) আপলোড করুন।",
+        error: "অনুগ্রহ করে ১ নম্বর ছবি অথবা সঠিক লেখা/JSON—অন্তত যেকোনো একটি দিন।",
       });
     }
-    if (!markedImg && !groundTruthText) {
+    if (origImg && !markedImg && !groundTruthText) {
       return res.status(400).json({
         error: "২ নম্বর ঠিক করা ছবি অথবা সঠিক লেখা/JSON—অন্তত যেকোনো একটি দিন।",
       });
@@ -1354,73 +1363,83 @@ app.post("/api/train-ai-brain", async (req, res) => {
       });
     }
 
-    const promptText = `তুমি এই লেখকের ব্যক্তিগত বাংলা হাতের লেখা বিশ্লেষক।
+    let extractedRules: string[] = [];
+    let styleNote = "";
+    let aiAnalyzed = false;
+
+    if (origImg) {
+      const promptText = `তুমি এই লেখকের ব্যক্তিগত বাংলা হাতের লেখা বিশ্লেষক।
 - ছবি ১ (IMAGE 1) হলো আসল হাতে লেখা খাতার ছবি।
-${markedImg ? "- ছবি ২ (IMAGE 2) হলো ব্যবহারকারীর ঠিক করে দেওয়া / মার্ক করা ছবি যেখানে আসল সংখ্যা ও লেখা স্পষ্ট করা আছে।\n" : ""}${groundTruthText ? `- ব্যবহারকারীর দেওয়া আসল সঠিক লেখা / JSON / নোট:\n"""\n${groundTruthText}\n"""\n` : ""}
+${markedImg ? "- ছবি ২ (IMAGE 2) হলো ব্যবহারকারীর ঠিক করে দেওয়া / মার্ক করা ছবি যেখানে আসল সংখ্যা ও লেখা স্পষ্ট করা আছে।\n" : ""}${groundTruthText ? `- ব্যবহারকারীর দেওয়া আসল সঠিক লেখা / JSON / সংশোধনের তালিকা (aiRead হলো আগে AI যে ভুল পড়েছিল, corrected হলো আসল সঠিক উত্তর):\n"""\n${groundTruthText}\n"""\n` : ""}
 ছবি ১-এর প্রতিটি বাংলা সংখ্যা (০-৯) ও বাংলা অক্ষর খুব সূক্ষ্মভাবে দেখে ব্যবহারকারীর দেওয়া সঠিক উত্তরের সাথে মেলাও।
 ১) কোন সংখ্যা (বিশেষ করে ০-৯: যেমন ৪, ৭, ৮, ৩, ৬, ১, ২, ৫, ৯) দেখতে কেমন এবং কীভাবে লিখলে অন্য সংখ্যার সাথে গুলিয়ে যায় তার নির্দিষ্ট, কার্যকর নিয়ম digitRules-এ লেখো।
 ২) বাংলা বর্ণ, কার-চিহ্ন, মাত্রা বা যুক্তাক্ষরের নির্দিষ্ট নিয়ম wordRules-এ লেখো।
 ৩) ভুল→সঠিক জোড়া থাকলে corrections-এ লেখো।
 ৪) সংক্ষেপে ১ বাক্যে লেখকের সার্বিক লেখার ধরন styleNote-এ লেখো।`;
 
-    let extractedRules: string[] = [];
-    let styleNote = "";
+      const result = await runVisionWithPool({
+        systemInstruction:
+          "You are an expert Bengali handwriting teacher extracting reusable digit (০-৯) and Bengali letter recognition rules by comparing an original khata photo against the owner's verified ground truth (annotated photo and/or text/JSON). Write concise, concrete Bengali rules.",
+        promptText,
+        mimeType: origImg.mimeType,
+        base64Data: origImg.base64Data,
+        extraImages,
+        schema: TRAIN_BRAIN_SCHEMA,
+        thinkingLevelOverride: "high",
+      });
+      aiAnalyzed = result.ok;
 
-    const result = await runVisionWithPool({
-      systemInstruction:
-        "You are an expert Bengali handwriting teacher extracting reusable digit (০-৯) and Bengali letter recognition rules by comparing an original khata photo against the owner's verified ground truth (annotated photo and/or text/JSON). Write concise, concrete Bengali rules.",
-      promptText,
-      mimeType: origImg.mimeType,
-      base64Data: origImg.base64Data,
-      extraImages,
-      schema: TRAIN_BRAIN_SCHEMA,
-      thinkingLevelOverride: "high",
-    });
+      if (result.ok && result.data && typeof result.data === "object") {
+        const parsed = result.data as {
+          digitRules?: string[];
+          wordRules?: string[];
+          styleNote?: string;
+          corrections?: Array<{ category?: string; from?: string; to?: string; note?: string }>;
+        };
+        const dRules = Array.isArray(parsed.digitRules)
+          ? parsed.digitRules.map((s) => String(s || "").trim()).filter(Boolean)
+          : [];
+        const wRules = Array.isArray(parsed.wordRules)
+          ? parsed.wordRules.map((s) => String(s || "").trim()).filter(Boolean)
+          : [];
+        extractedRules = [...dRules, ...wRules].slice(0, 12);
+        styleNote = typeof parsed.styleNote === "string" ? parsed.styleNote.trim() : "";
 
-    if (result.ok && result.data && typeof result.data === "object") {
-      const parsed = result.data as {
-        digitRules?: string[];
-        wordRules?: string[];
-        styleNote?: string;
-        corrections?: Array<{ category?: string; from?: string; to?: string; note?: string }>;
-      };
-      const dRules = Array.isArray(parsed.digitRules)
-        ? parsed.digitRules.map((s) => String(s || "").trim()).filter(Boolean)
-        : [];
-      const wRules = Array.isArray(parsed.wordRules)
-        ? parsed.wordRules.map((s) => String(s || "").trim()).filter(Boolean)
-        : [];
-      extractedRules = [...dRules, ...wRules].slice(0, 12);
-      styleNote = typeof parsed.styleNote === "string" ? parsed.styleNote.trim() : "";
-
-      if (extractedRules.length > 0) {
+        if (extractedRules.length > 0) {
+          sharedMemory.digitGuideRules = addUniqueStrings(
+            sharedMemory.digitGuideRules,
+            extractedRules,
+            60
+          );
+        }
+        if (styleNote) {
+          sharedMemory.styleNotes = addUniqueStrings(
+            sharedMemory.styleNotes,
+            [styleNote],
+            30
+          );
+        }
+        if (Array.isArray(parsed.corrections)) {
+          for (const c of parsed.corrections) {
+            if (c?.from && c?.to) {
+              recordMemoryCorrection({
+                category: String(c.category || "digit"),
+                from: String(c.from),
+                to: String(c.to),
+                handwritingNote: c.note ? String(c.note) : undefined,
+              });
+            }
+          }
+        }
+      } else if (groundTruthText) {
+        extractedRules = [`[${label}] ${groundTruthText.slice(0, 300)}`];
         sharedMemory.digitGuideRules = addUniqueStrings(
           sharedMemory.digitGuideRules,
           extractedRules,
           60
         );
       }
-      if (styleNote) {
-        sharedMemory.styleNotes = addUniqueStrings(
-          sharedMemory.styleNotes,
-          [styleNote],
-          30
-        );
-      }
-      if (Array.isArray(parsed.corrections)) {
-        for (const c of parsed.corrections) {
-          if (c?.from && c?.to) {
-            recordMemoryCorrection({
-              category: String(c.category || "digit"),
-              from: String(c.from),
-              to: String(c.to),
-              handwritingNote: c.note ? String(c.note) : undefined,
-            });
-          }
-        }
-      }
     } else if (groundTruthText) {
-      // Fallback: still store the ground-truth text directly even if AI call hit temporary limit
       extractedRules = [`[${label}] ${groundTruthText.slice(0, 300)}`];
       sharedMemory.digitGuideRules = addUniqueStrings(
         sharedMemory.digitGuideRules,
@@ -1429,21 +1448,20 @@ ${markedImg ? "- ছবি ২ (IMAGE 2) হলো ব্যবহারকা�
       );
     }
 
-    // Store compact original image pair (never exceeds 700 KB) for visual few-shot calibration across ALL API keys
-    if (refCompactImg && refCompactImg.base64Data.length < 700_000) {
-      const pair: MemoryTrainingPair = {
-        id: `tp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        label,
-        mimeType: refCompactImg.mimeType,
-        base64Data: refCompactImg.base64Data,
-        groundTruthText: groundTruthText || extractedRules.join(" ; "),
-        extractedRules,
-        createdAt: new Date().toISOString(),
-      };
-      sharedMemory.trainingPairs.push(pair);
-      if (sharedMemory.trainingPairs.length > 3) {
-        sharedMemory.trainingPairs = sharedMemory.trainingPairs.slice(-3);
-      }
+    // Store compact original image pair (never exceeds 700 KB) for gallery view & visual few-shot calibration across ALL API keys
+    const canStoreImage = Boolean(refCompactImg && refCompactImg.base64Data.length < 700_000);
+    const pair: MemoryTrainingPair = {
+      id: `tp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      label,
+      mimeType: canStoreImage && refCompactImg ? refCompactImg.mimeType : "",
+      base64Data: canStoreImage && refCompactImg ? refCompactImg.base64Data : "",
+      groundTruthText: groundTruthText || extractedRules.join(" ; "),
+      extractedRules,
+      createdAt: new Date().toISOString(),
+    };
+    sharedMemory.trainingPairs.push(pair);
+    if (sharedMemory.trainingPairs.length > 6) {
+      sharedMemory.trainingPairs = sharedMemory.trainingPairs.slice(-6);
     }
 
     saveHandwritingMemory();
@@ -1452,7 +1470,8 @@ ${markedImg ? "- ছবি ২ (IMAGE 2) হলো ব্যবহারকা�
       ok: true,
       extractedRules,
       styleNote,
-      aiAnalyzed: result.ok,
+      aiAnalyzed,
+      savedWithImage: canStoreImage,
       summary: buildMemorySummaryPayload(),
     });
   } catch (err: unknown) {

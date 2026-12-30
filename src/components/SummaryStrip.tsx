@@ -9,6 +9,9 @@ import {
   FileSpreadsheet,
   BookOpen,
   Trash2,
+  Brain,
+  FileJson,
+  Loader2,
 } from "lucide-react";
 import type { DigitMode, LedgerPage } from "../types/ledger";
 import {
@@ -24,10 +27,15 @@ interface SummaryStripProps {
   digitMode: DigitMode;
   searchQuery: string;
   copied: boolean;
+  jsonCopied?: boolean;
+  isTrainingBrain?: boolean;
+  brainTrained?: boolean;
   learnedNotice: string | null;
   onChangeSearch: (q: string) => void;
   onChangeDate: (nextDate: string) => void;
   onCopySummary: () => void;
+  onCopyJson?: () => void;
+  onTrainAiBrain?: () => void;
   onDownloadCsv: () => void;
   onPrint: () => void;
   onAddParty: () => void;
@@ -41,10 +49,15 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
   digitMode,
   searchQuery,
   copied,
+  jsonCopied = false,
+  isTrainingBrain = false,
+  brainTrained = false,
   learnedNotice,
   onChangeSearch,
   onChangeDate,
   onCopySummary,
+  onCopyJson,
+  onTrainAiBrain,
   onDownloadCsv,
   onPrint,
   onAddParty,
@@ -137,6 +150,40 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
             <span>শুধু শব্দকোষ সেভ (AI শিক্ষা)</span>
           </button>
 
+          {onTrainAiBrain && (
+            <button
+              type="button"
+              disabled={isTrainingBrain || page.parties.length === 0}
+              onClick={onTrainAiBrain}
+              className={`min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm sm:text-xs font-semibold rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55 ${
+                brainTrained
+                  ? "text-emerald-900 bg-emerald-50 border border-emerald-300"
+                  : "text-white bg-indigo-700 hover:bg-indigo-800"
+              }`}
+            >
+              {isTrainingBrain ? (
+                <>
+                  <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
+                  <span>AI ব্রেইনে শেখানো হচ্ছে...</span>
+                </>
+              ) : brainTrained ? (
+                <>
+                  <Check className="w-4 h-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                  <span>ছবিসহ AI শিখে নিয়েছে</span>
+                </>
+              ) : (
+                <>
+                  <Brain className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {page.imageUrl
+                      ? "ছবিসহ AI-কে শেখান (ব্রেইনে সেভ)"
+                      : "AI-কে শেখান (ব্রেইনে সেভ)"}
+                  </span>
+                </>
+              )}
+            </button>
+          )}
+
           {page.savedToSheetAt && (
             <button
               type="button"
@@ -167,7 +214,7 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 sm:flex sm:items-center gap-2 shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onCopySummary}
@@ -185,6 +232,26 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
                 </>
               )}
             </button>
+
+            {onCopyJson && (
+              <button
+                type="button"
+                onClick={onCopyJson}
+                className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {jsonCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                    <span className="text-emerald-700">JSON কপি হয়েছে</span>
+                  </>
+                ) : (
+                  <>
+                    <FileJson className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>JSON কপি</span>
+                  </>
+                )}
+              </button>
+            )}
 
             <button
               type="button"

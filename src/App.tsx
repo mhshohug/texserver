@@ -386,6 +386,10 @@ export default function App() {
   const [mobilePane, setMobilePane] = useState<"ledger" | "photo">("ledger");
   const [searchQuery, setSearchQuery] = useState("");
   const [copied, setCopied] = useState(false);
+  const [jsonCopied, setJsonCopied] = useState(false);
+  const [isTrainingBrain, setIsTrainingBrain] = useState(false);
+  const [brainTrainedPageId, setBrainTrainedPageId] = useState<string | null>(null);
+  const [memoryVersion, setMemoryVersion] = useState(0);
 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
@@ -1430,6 +1434,236 @@ export default function App() {
     }));
   };
 
+  const buildLedgerTrainingJson = useCallback((page: LedgerPage) => {
+    const corrections: Array<{
+      field: string;
+      party: string;
+      color?: string;
+      aiRead: string | number | null;
+      corrected: string | number | null;
+    }> = [];
+
+    const parties = page.parties.map((p) => {
+      if (
+        p.aiOriginalParty !== undefined &&
+        p.aiOriginalParty.trim() !== p.partyName.trim()
+      ) {
+        corrections.push({
+          field: "partyName",
+          party: p.partyName,
+          aiRead: p.aiOriginalParty,
+          corrected: p.partyName,
+        });
+      }
+      if (
+        p.aiOriginalSerial !== undefined &&
+        p.aiOriginalSerial.trim() !== p.serialNumber.trim()
+      ) {
+        corrections.push({
+          field: "serialNumber",
+          party: p.partyName,
+          aiRead: p.aiOriginalSerial,
+          corrected: p.serialNumber,
+        });
+      }
+      if (
+        p.aiOriginalQuality !== undefined &&
+        p.aiOriginalQuality.trim() !== p.quality.trim()
+      ) {
+        corrections.push({
+          field: "quality",
+          party: p.partyName,
+          aiRead: p.aiOriginalQuality,
+          corrected: p.quality,
+        });
+      }
+      const noteVal = p.itemNote || "";
+      if (
+        p.aiOriginalNote !== undefined &&
+        p.aiOriginalNote.trim() !== noteVal.trim()
+      ) {
+        corrections.push({
+          field: "itemNote",
+          party: p.partyName,
+          aiRead: p.aiOriginalNote,
+          corrected: noteVal,
+        });
+      }
+
+      const colors = p.colors.map((c) => {
+        if (
+          c.aiOriginalColor !== undefined &&
+          c.aiOriginalColor.trim() !== c.colorName.trim()
+        ) {
+          corrections.push({
+            field: "colorName",
+            party: p.partyName,
+            color: c.colorName,
+            aiRead: c.aiOriginalColor,
+            corrected: c.colorName,
+          });
+        }
+
+        const rows = c.rows.map((r) => {
+          if (r.aiOriginalMeter !== undefined && r.aiOriginalMeter !== r.meter) {
+            corrections.push({
+              field: "meter",
+              party: p.partyName,
+              color: c.colorName,
+              aiRead: r.aiOriginalMeter,
+              corrected: r.meter,
+            });
+          }
+          if (
+            r.aiOriginalCutPiece !== undefined &&
+            r.aiOriginalCutPiece !== r.cutPiece
+          ) {
+            corrections.push({
+              field: "cutPiece",
+              party: p.partyName,
+              color: c.colorName,
+              aiRead: r.aiOriginalCutPiece,
+              corrected: r.cutPiece,
+            });
+          }
+          if (r.aiOriginalYards !== undefined && r.aiOriginalYards !== r.yards) {
+            corrections.push({
+              field: "yards",
+              party: p.partyName,
+              color: c.colorName,
+              aiRead: r.aiOriginalYards,
+              corrected: r.yards,
+            });
+          }
+          return {
+            meter: r.meter,
+            cutPiece: r.cutPiece,
+            yards: r.yards,
+          };
+        });
+
+        return {
+          colorName: c.colorName,
+          ...(c.partyName !== undefined ? { partyName: c.partyName } : {}),
+          ...(c.serialNumber !== undefined
+            ? { serialNumber: c.serialNumber }
+            : {}),
+          rows,
+        };
+      });
+
+      return {
+        partyName: p.partyName,
+        itemNote: p.itemNote,
+        serialNumber: p.serialNumber,
+        quality: p.quality,
+        colors,
+      };
+    });
+
+    return {
+      date: page.date,
+      title: page.title,
+      ...(corrections.length > 0 ? { corrections } : {}),
+      parties,
+    };
+  }, []);
+
+  const handleCopyPageJson = async () => {
+    const jsonText = JSON.stringify(buildLedgerTrainingJson(activePage), null, 2);
+    try {
+      await navigator.clipboard.writeText(jsonText);
+      setJsonCopied(true);
+      setTimeout(() => setJsonCopied(false), 2200);
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = jsonText;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        setJsonCopied(true);
+        setTimeout(() => setJsonCopied(false), 2200);
+      } catch {
+        setJsonCopied(false);
+      }
+    }
+  };
+
+  const handleTrainCurrentPageToAi = async () => {
+    if (isTrainingBrain || activePage.parties.length === 0) return;
+    setIsTrainingBrain(true);
+    setScanError(null);
+    setSaveSuccessMsg(null);
+    try {
+      const payloadJson = buildLedgerTrainingJson(activePage);
+      const groundTruthText = JSON.stringify(payloadJson, null, 2);
+      const partySummary = activePage.parties
+        .map((p) => p.partyName.trim())
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(", ");
+      const label = [activePage.date || "তারিখবিহীন", partySummary || activePage.title]
+        .filter(Boolean)
+        .join(" · ");
+
+      let compactOriginalBase64: string | undefined;
+      let originalImageBase64: string | undefined;
+      if (activePage.imageUrl && activePage.imageUrl.startsWith("data:image/")) {
+        originalImageBase64 = activePage.imageUrl;
+        compactOriginalBase64 = await getCompactReferenceImage(activePage.imageUrl);
+      }
+
+      const res = await fetch("/api/train-ai-brain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          label,
+          originalImageBase64,
+          compactOriginalBase64,
+          groundTruthText,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        extractedRules?: string[];
+        styleNote?: string;
+        aiAnalyzed?: boolean;
+        savedWithImage?: boolean;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "AI ব্রেইনে সেভ করা যায়নি।");
+      }
+
+      if (data.styleNote) {
+        handleAddStyleNote(data.styleNote);
+      }
+      if (Array.isArray(data.extractedRules)) {
+        data.extractedRules.slice(0, 5).forEach((rule) => handleAddStyleNote(rule));
+      }
+
+      setBrainTrainedPageId(activePage.id);
+      setMemoryVersion((v) => v + 1);
+      const ruleCount = Array.isArray(data.extractedRules)
+        ? data.extractedRules.length
+        : 0;
+      const imgStatus = data.savedWithImage ? "ছবিসহ " : "";
+      setSaveSuccessMsg(
+        `${imgStatus}AI ব্রেইনে সেভ ও শেখানো হয়েছে (${formatPlainNumber(ruleCount, digitMode)}টি নিয়ম)। শব্দকোষ ট্যাবে ছবিসহ সব বিস্তারিত দেখতে পাবেন।`
+      );
+    } catch (err: unknown) {
+      setScanError(
+        err instanceof Error ? err.message : "AI ব্রেইনে পাঠানো যায়নি।"
+      );
+    } finally {
+      setIsTrainingBrain(false);
+    }
+  };
+
   const handleCopySummary = async () => {
     const text = buildSummaryText(activePage, digitMode);
     try {
@@ -2441,6 +2675,7 @@ export default function App() {
           <GlossaryView
             glossary={glossary}
             digitMode={digitMode}
+            memoryVersion={memoryVersion}
             onAddCorrectionRule={handleAddGlossaryRule}
             onDeleteCorrectionRule={handleDeleteGlossaryRule}
             onAddKnownWord={handleAddKnownWord}
@@ -2494,10 +2729,15 @@ export default function App() {
               digitMode={digitMode}
               searchQuery={searchQuery}
               copied={copied}
+              jsonCopied={jsonCopied}
+              isTrainingBrain={isTrainingBrain}
+              brainTrained={brainTrainedPageId === activePage.id}
               learnedNotice={learnedNotice}
               onChangeSearch={setSearchQuery}
               onChangeDate={handleChangeDate}
               onCopySummary={handleCopySummary}
+              onCopyJson={handleCopyPageJson}
+              onTrainAiBrain={() => void handleTrainCurrentPageToAi()}
               onDownloadCsv={handleDownloadCsv}
               onPrint={() => window.print()}
               onAddParty={handleAddParty}
