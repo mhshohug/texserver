@@ -440,38 +440,47 @@ export default function App() {
   }, []);
 
   const loadWorkspaceData = useCallback(
-    async (accessToken: string, userUid: string) => {
+    async (
+      accessToken: string,
+      userUid: string,
+      knownSheetId?: string | null
+    ) => {
       setIsLoadingSheet(true);
       setSheetError(null);
       try {
-        let savedSheetId: string | null = null;
-        try {
-          savedSheetId = localStorage.getItem(getUserSheetStorageKey(userUid));
-        } catch {
-          savedSheetId = null;
-        }
+        let activeSheetId = knownSheetId || null;
 
-        const sheet = await findOrCreateLedgerSpreadsheet(
-          accessToken,
-          savedSheetId
-        );
-        setSpreadsheetId(sheet.spreadsheetId);
-        setSpreadsheetUrl(sheet.spreadsheetUrl);
-        try {
-          localStorage.setItem(
-            getUserSheetStorageKey(userUid),
-            sheet.spreadsheetId
+        if (!activeSheetId) {
+          let savedSheetId: string | null = null;
+          try {
+            savedSheetId = localStorage.getItem(getUserSheetStorageKey(userUid));
+          } catch {
+            savedSheetId = null;
+          }
+
+          const sheet = await findOrCreateLedgerSpreadsheet(
+            accessToken,
+            savedSheetId
           );
-        } catch {
-          // Ignore
+          activeSheetId = sheet.spreadsheetId;
+          setSpreadsheetId(sheet.spreadsheetId);
+          setSpreadsheetUrl(sheet.spreadsheetUrl);
+          try {
+            localStorage.setItem(
+              getUserSheetStorageKey(userUid),
+              sheet.spreadsheetId
+            );
+          } catch {
+            // Ignore
+          }
         }
 
         const [recordsRes, glossaryRes, greyRes, progRes] =
           await Promise.allSettled([
-            fetchLedgerRecordsFromSheet(accessToken, sheet.spreadsheetId),
-            fetchGlossaryFromSheet(accessToken, sheet.spreadsheetId),
-            fetchGreyRowsFromSheet(accessToken, sheet.spreadsheetId),
-            fetchProgramAssignmentsFromSheet(accessToken, sheet.spreadsheetId),
+            fetchLedgerRecordsFromSheet(accessToken, activeSheetId),
+            fetchGlossaryFromSheet(accessToken, activeSheetId),
+            fetchGreyRowsFromSheet(accessToken, activeSheetId),
+            fetchProgramAssignmentsFromSheet(accessToken, activeSheetId),
           ]);
 
         if (recordsRes.status === "rejected") {
@@ -1766,7 +1775,7 @@ export default function App() {
       await handleReconnectSheet();
       return;
     }
-    await loadWorkspaceData(token, user.uid);
+    await loadWorkspaceData(token, user.uid, spreadsheetId);
   };
 
   const handleAddGlossaryRule = (

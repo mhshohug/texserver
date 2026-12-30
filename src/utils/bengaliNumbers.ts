@@ -91,7 +91,15 @@ export function resolveCarriedSerial(
 }
 
 export function normalizeSearchValue(input: string): string {
-  return toEnglishDigits(input).toLowerCase().trim();
+  return toEnglishDigits(input || "")
+    .normalize("NFC")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\u09DC/g, "\u09A1\u09BC") // ড় -> ড + ়
+    .replace(/\u09DD/g, "\u09A2\u09BC") // ঢ় -> ঢ + ়
+    .replace(/\u09DF/g, "\u09AF\u09BC") // য় -> য + ়
+    .replace(/\s+/g, " ")
+    .toLowerCase()
+    .trim();
 }
 
 export function normalizeSerialCode(input: string): string {

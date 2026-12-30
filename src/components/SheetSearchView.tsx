@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   RefreshCw,
@@ -29,14 +29,139 @@ import {
   toEnglishDigits,
 } from "../utils/bengaliNumbers";
 import {
-  compareSerialStrings,
   computeAllSheetGreyBalances,
+  makeSheetEntryGroupKey,
   parseSerialList,
   type GreyPhotoItem,
 } from "../utils/greyCalculations";
 import { GreyImageModal } from "./GreyImageModal";
 
 type SearchFieldMode = "all" | "party" | "serial" | "date";
+
+const SEARCH_PAGE_SIZE = 30;
+
+interface IndexedSheetRecord {
+  record: SheetLedgerRecord;
+  groupKey: string;
+  recDateNorm: string;
+  dateVariants: string[];
+  partyNorm: string;
+  greyPartyNorm: string;
+  qualityNorm: string;
+  colorNorm: string;
+  serialTokens: string[];
+  allSerialBlob: string;
+  allTextBlob: string;
+}
+
+function buildDateVariants(rawDate: string): string[] {
+  const norm = normalizeDateDigits(rawDate).toLowerCase();
+  if (!norm) return [];
+  const variants = new Set<string>([norm]);
+  const m = norm.match(/^(\d{1,2})-(\d{1,2})-(\d{2,4})$/);
+  if (m) {
+    const dNum = String(Number(m[1]));
+    const mNum = String(Number(m[2]));
+    const dPad = dNum.padStart(2, "0");
+    const mPad = mNum.padStart(2, "0");
+    const yShort = m[3].length === 4 ? m[3].slice(2) : m[3];
+    const yFull = m[3].length === 2 ? `20${m[3]}` : m[3];
+    variants.add(`${dNum}-${mNum}-${yShort}`);
+    variants.add(`${dPad}-${mPad}-${yShort}`);
+    variants.add(`${dNum}-${mNum}-${yFull}`);
+    variants.add(`${dPad}-${mPad}-${yFull}`);
+  }
+  return Array.from(variants);
+}
+
+function matchDateToken(variants: string[], tokenRaw: string): boolean {
+  const qDate = normalizeDateDigits(tokenRaw).toLowerCase();
+  if (!qDate) return false;
+  if (variants.some((v) => v.includes(qDate))) return true;
+  const partial = qDate.match(/^(\d{1,2})-(\d{1,2})(?:-(\d{2,4}))?$/);
+  if (partial) {
+    const dNum = String(Number(partial[1]));
+    const mNum = String(Number(partial[2]));
+    const yPart = partial[3]
+      ? partial[3].length === 4
+        ? partial[3].slice(2)
+        : partial[3]
+      : "";
+    const needle = yPart ? `${dNum}-${mNum}-${yPart}` : `${dNum}-${mNum}`;
+    return variants.some((v) => v.includes(needle));
+  }
+  return false;
+}
+
+function matchSingleToken(
+  item: IndexedSheetRecord,
+  rawToken: string,
+  mode: SearchFieldMode
+): boolean {
+  const qNorm = normalizeSearchValue(rawToken);
+  if (!qNorm) return true;
+  const qSerial = normalizeSerialCode(rawToken);
+  const qSerialNoZero = /^\d+$/.test(qSerial) ? String(Number(qSerial)) : qSerial;
+
+  const partyMatch =
+    item.partyNorm.includes(qNorm) || item.greyPartyNorm.includes(qNorm);
+  const serialMatch =
+    qSerial.length > 0 &&
+    (item.serialTokens.some(
+      (t) => t === qSerialNoZero || t === qSerial || t.includes(qSerialNoZero)
+    ) ||
+      item.allSerialBlob.includes(qSerial));
+  const dateMatch = matchDateToken(item.dateVariants, rawToken);
+
+  if (mode === "party") return partyMatch;
+  if (mode === "serial") return serialMatch;
+  if (mode === "date") return dateMatch;
+
+  return (
+    partyMatch ||
+    serialMatch ||
+    dateMatch ||
+    item.colorNorm.includes(qNorm) ||
+    item.qualityNorm.includes(qNorm) ||
+    item.allTextBlob.includes(qNorm)
+  );
+}
+
+function matchesIndexedQuery(
+  item: IndexedSheetRecord,
+  queryStr: string,
+  mode: SearchFieldMode
+): boolean {
+  const trimmed = queryStr.trim();
+  if (!trimmed) return true;
+
+  // Comma / semicolon separates OR alternatives (e.g. "690, 729" or "নূর, সুজিত")
+  const orGroups = trimmed
+    .split(/[,،;]+/)
+    .map((g) => g.trim())
+    .filter(Boolean);
+  if (orGroups.length === 0) return true;
+
+  return orGroups.some((group) => {
+    const tokens = group.split(/\s+/).filter(Boolean);
+    return tokens.every((tok) => matchSingleToken(item, tok, mode));
+  });
+}
+
+function extractSortSerialMeta(serial: string): {
+  kind: number;
+  num: number;
+  text: string;
+} {
+  const list = parseSerialList(serial);
+  const first = list[0] || "";
+  if (!first) return { kind: 2, num: 0, text: "" };
+  const match = first.match(/^(\d+)/);
+  if (match) {
+    return { kind: 0, num: Number(match[1]) || 0, text: first };
+  }
+  return { kind: 1, num: 0, text: first };
+}
 
 interface SheetSearchViewProps {
   records: SheetLedgerRecord[];
@@ -75,8 +200,13 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
   onReconnectDrive,
 }) => {
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
+  const isSearching = query !== deferredQuery;
   const [searchMode, setSearchMode] = useState<SearchFieldMode>("all");
   const [selectedDate, setSelectedDate] = useState<string>("all");
+  const [visibleCount, setVisibleCount] = useState<number>(SEARCH_PAGE_SIZE);
+  const [searchFeedbackPulse, setSearchFeedbackPulse] = useState<number>(0);
+  const searchStatusRef = useRef<HTMLDivElement>(null);
   const [programDrafts, setProgramDrafts] = useState<Record<string, string>>({});
   const [savingProgramKey, setSavingProgramKey] = useState<string | null>(null);
   const [programFeedback, setProgramFeedback] = useState<
@@ -189,36 +319,117 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
     });
   }, [records]);
 
-  const filteredRecords = useMemo(() => {
-    const raw = query.trim();
-    const qNorm = normalizeSearchValue(raw);
-    const qDate = normalizeDateDigits(raw).toLowerCase();
-    const qSerial = normalizeSerialCode(raw);
+  useEffect(() => {
+    setVisibleCount(SEARCH_PAGE_SIZE);
+  }, [deferredQuery, searchMode, selectedDate]);
 
-    return records.filter((rec) => {
+  useEffect(() => {
+    if (!searchFeedbackPulse) return;
+    const timer = window.setTimeout(() => setSearchFeedbackPulse(0), 1200);
+    return () => window.clearTimeout(timer);
+  }, [searchFeedbackPulse]);
+
+  const indexedRecords = useMemo<IndexedSheetRecord[]>(() => {
+    return records.map((rec) => {
+      const groupKey = makeSheetEntryGroupKey(
+        rec.date,
+        rec.partyName,
+        rec.serialNumber,
+        rec.quality
+      );
+      const greyBal = greyBalanceMap.get(groupKey);
       const recDateNorm = normalizeDateDigits(rec.date).toLowerCase();
-      if (selectedDate !== "all" && recDateNorm !== selectedDate.toLowerCase()) {
-        return false;
+      const dateVariants = buildDateVariants(rec.date);
+      const partyNorm = normalizeSearchValue(
+        `${rec.partyName} ${rec.itemNote || ""}`
+      );
+      const greyPartyNorm = normalizeSearchValue(
+        (greyBal?.greyParties || []).join(" ")
+      );
+      const qualityParts = [rec.quality || ""];
+      if (greyBal?.matchedGreyRows?.length) {
+        for (const gr of greyBal.matchedGreyRows) {
+          if (gr.quality) qualityParts.push(gr.quality);
+          if (gr.construction) qualityParts.push(gr.construction);
+          if (gr.bahar) qualityParts.push(gr.bahar);
+        }
       }
+      const qualityNorm = normalizeSearchValue(qualityParts.join(" "));
+      const colorNorm = normalizeSearchValue(rec.colorName || "");
 
-      if (!raw) return true;
+      const tokenSet = new Set<string>();
+      const addSerialTokens = (raw: string | undefined) => {
+        if (!raw) return;
+        const clean = normalizeSerialCode(raw);
+        if (clean) {
+          tokenSet.add(clean);
+          if (/^\d+$/.test(clean)) tokenSet.add(String(Number(clean)));
+        }
+        for (const tok of parseSerialList(raw)) {
+          const norm = normalizeSerialCode(tok);
+          if (norm) tokenSet.add(norm);
+        }
+      };
+      addSerialTokens(rec.serialNumber);
+      if (greyBal) {
+        for (const s of greyBal.activeSerials) addSerialTokens(s);
+        if (greyBal.savedProgramValue) addSerialTokens(greyBal.savedProgramValue);
+      }
+      const serialTokens = Array.from(tokenSet);
+      const allSerialBlob = serialTokens.join(" ");
+      const allTextBlob = normalizeSearchValue(
+        [
+          partyNorm,
+          greyPartyNorm,
+          qualityNorm,
+          colorNorm,
+          dateVariants.join(" "),
+          allSerialBlob,
+        ].join(" ")
+      );
 
-      const partyMatch =
-        normalizeSearchValue(rec.partyName).includes(qNorm) ||
-        normalizeSearchValue(rec.itemNote).includes(qNorm);
-      const serialNorm = normalizeSerialCode(rec.serialNumber);
-      const serialMatch =
-        qSerial.length > 0 &&
-        (serialNorm === qSerial || serialNorm.includes(qSerial));
-      const colorMatch = normalizeSearchValue(rec.colorName).includes(qNorm);
-      const dateMatch = qDate.length > 0 && recDateNorm.includes(qDate);
-
-      if (searchMode === "party") return partyMatch;
-      if (searchMode === "serial") return serialMatch;
-      if (searchMode === "date") return dateMatch;
-      return partyMatch || serialMatch || colorMatch || dateMatch;
+      return {
+        record: rec,
+        groupKey,
+        recDateNorm,
+        dateVariants,
+        partyNorm,
+        greyPartyNorm,
+        qualityNorm,
+        colorNorm,
+        serialTokens,
+        allSerialBlob,
+        allTextBlob,
+      };
     });
-  }, [records, query, searchMode, selectedDate]);
+  }, [records, greyBalanceMap]);
+
+  const filteredRecords = useMemo(() => {
+    const raw = deferredQuery.trim();
+    const selDateNorm = selectedDate.toLowerCase();
+
+    return indexedRecords
+      .filter((item) => {
+        if (selectedDate !== "all" && item.recDateNorm !== selDateNorm) {
+          return false;
+        }
+        if (!raw) return true;
+        return matchesIndexedQuery(item, raw, searchMode);
+      })
+      .map((item) => item.record);
+  }, [indexedRecords, deferredQuery, searchMode, selectedDate]);
+
+  // If current filters return 0 results, check whether matches exist across all dates/modes
+  const relaxedMatchCount = useMemo(() => {
+    const raw = deferredQuery.trim();
+    if (!raw || filteredRecords.length > 0) return 0;
+    if (selectedDate === "all" && searchMode === "all") return 0;
+    let count = 0;
+    for (const item of indexedRecords) {
+      if (matchesIndexedQuery(item, raw, "all")) count += 1;
+    }
+    return count;
+  }, [indexedRecords, deferredQuery, filteredRecords.length, selectedDate, searchMode]);
 
   const groupedEntries = useMemo(() => {
     const map = new Map<
@@ -235,11 +446,18 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
         totalYards: number;
         totalBundles: number;
         totalCutPieces: number;
+        sortSerial: { kind: number; num: number; text: string };
+        sortDate: number;
       }
     >();
 
     for (const rec of filteredRecords) {
-      const key = `${rec.date}__${rec.partyName}__${rec.serialNumber}__${rec.quality}`;
+      const key = makeSheetEntryGroupKey(
+        rec.date,
+        rec.partyName,
+        rec.serialNumber,
+        rec.quality
+      );
       const existing = map.get(key);
       if (existing) {
         existing.items.push(rec);
@@ -260,19 +478,53 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
           totalYards: rec.totalYards,
           totalBundles: rec.bundleCount,
           totalCutPieces: rec.totalCutPieces,
+          sortSerial: extractSortSerialMeta(rec.serialNumber),
+          sortDate: parseLedgerDateValue(normalizeDateDigits(rec.date || "")) ?? 0,
         });
       }
     }
 
     return Array.from(map.values()).sort((a, b) => {
-      const serialCmp = compareSerialStrings(a.serialNumber, b.serialNumber);
-      if (serialCmp !== 0) return serialCmp;
-      const dateA = parseLedgerDateValue(normalizeDateDigits(a.date || "")) ?? 0;
-      const dateB = parseLedgerDateValue(normalizeDateDigits(b.date || "")) ?? 0;
-      if (dateA !== dateB) return dateA - dateB;
+      if (a.sortSerial.kind !== b.sortSerial.kind) {
+        return a.sortSerial.kind - b.sortSerial.kind;
+      }
+      if (a.sortSerial.kind === 0 && a.sortSerial.num !== b.sortSerial.num) {
+        return a.sortSerial.num - b.sortSerial.num;
+      }
+      if (a.sortSerial.text !== b.sortSerial.text) {
+        return a.sortSerial.text.localeCompare(b.sortSerial.text, "en", {
+          numeric: true,
+          sensitivity: "base",
+        });
+      }
+      if (a.sortDate !== b.sortDate) return a.sortDate - b.sortDate;
       return (a.partyName || "").localeCompare(b.partyName || "", "bn");
     });
   }, [filteredRecords]);
+
+  const visibleEntries = useMemo(
+    () => groupedEntries.slice(0, visibleCount),
+    [groupedEntries, visibleCount]
+  );
+
+  const hasActiveFilter =
+    query.trim().length > 0 || selectedDate !== "all" || searchMode !== "all";
+
+  const handleClearSearchFilters = () => {
+    setQuery("");
+    setSelectedDate("all");
+    setSearchMode("all");
+    setVisibleCount(SEARCH_PAGE_SIZE);
+  };
+
+  const handleSearchFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSearchFeedbackPulse(Date.now());
+    searchStatusRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
+  };
 
   const grandTotalYards = useMemo(
     () => filteredRecords.reduce((acc, r) => acc + r.totalYards, 0),
@@ -339,19 +591,49 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
 
       <div className="bg-white border border-slate-200 rounded-2xl sm:rounded-xl p-4 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center gap-3">
-          <div className="relative flex-1 min-w-0">
-            <Search
-              className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="পার্টি (সুজিত, মিম), সিরিয়াল (690, 729) বা তারিখ (23-12-26)..."
-              className="w-full min-h-[44px] pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600"
-            />
-          </div>
+          <form
+            onSubmit={handleSearchFormSubmit}
+            className="flex items-center gap-2 flex-1 min-w-0"
+          >
+            <div className="relative flex-1 min-w-0">
+              {isSearching ? (
+                <Loader2
+                  className="w-4 h-4 text-teal-600 animate-spin absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Search
+                  className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+              )}
+              <input
+                type="text"
+                inputMode="search"
+                enterKeyHint="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="পার্টি, প্রোগ্রাম, সিরিয়াল (690, 729), কালার বা তারিখ..."
+                className="w-full min-h-[44px] pl-9 pr-9 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl sm:rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  aria-label="সার্চ মুছুন"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <button
+              type="submit"
+              className="min-h-[44px] px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap cursor-pointer shrink-0"
+            >
+              খুঁজুন
+            </button>
+          </form>
 
           <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 shrink-0">
             <div className="relative">
@@ -404,7 +686,65 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+        <div
+          ref={searchStatusRef}
+          className={`flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 text-xs transition-colors ${
+            searchFeedbackPulse ? "text-teal-800 font-semibold" : "text-slate-600"
+          }`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            {isLoading && records.length > 0 ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-700 shrink-0" />
+                <span className="text-teal-800 font-medium">
+                  Google Sheet আপডেট হচ্ছে... (আগের তথ্য দেখানো হচ্ছে)
+                </span>
+              </>
+            ) : isSearching ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-700 shrink-0" />
+                <span className="text-teal-800 font-medium">সার্চ হচ্ছে...</span>
+              </>
+            ) : hasActiveFilter ? (
+              <>
+                <CheckCircle2
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    groupedEntries.length > 0 ? "text-emerald-600" : "text-amber-600"
+                  }`}
+                />
+                <span>
+                  সার্চ রেজাল্ট:{" "}
+                  <span className="font-bold text-slate-900">
+                    {formatPlainNumber(groupedEntries.length, digitMode)} টি এন্ট্রি
+                  </span>
+                  {query.trim() ? ` (“${query.trim()}”)` : ""}
+                  {selectedDate !== "all" ? ` · তারিখ: ${selectedDate}` : ""}
+                </span>
+              </>
+            ) : (
+              <span>
+                মোট{" "}
+                <span className="font-semibold text-slate-800">
+                  {formatPlainNumber(groupedEntries.length, digitMode)} টি এন্ট্রি
+                </span>{" "}
+                দেখানো হচ্ছে
+              </span>
+            )}
+          </div>
+
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={handleClearSearchFilters}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:text-teal-900 cursor-pointer whitespace-nowrap"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>রিসেট</span>
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-3 gap-3 pt-2.5 border-t border-slate-100">
           <div>
             <p className="text-[11px] sm:text-xs text-slate-500">পাওয়া গেছে</p>
             <p className="text-sm sm:text-base font-bold text-slate-900 font-mono tabular-nums">
@@ -435,7 +775,7 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
         </div>
       )}
 
-      {isLoading ? (
+      {isLoading && records.length === 0 ? (
         <div className="space-y-3">
           {[1, 2, 3].map((k) => (
             <div
@@ -445,24 +785,47 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
           ))}
         </div>
       ) : groupedEntries.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-2">
+        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-3">
           <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
             <FileSpreadsheet className="w-5 h-5" />
           </div>
           <p className="text-sm font-semibold text-slate-800">
-            {query || selectedDate !== "all"
-              ? `“${query || selectedDate}” নামে Google Sheet-এ কোনো হিসাব পাওয়া যায়নি`
+            {query.trim() || selectedDate !== "all"
+              ? `“${query.trim() || selectedDate}” নামে Google Sheet-এ কোনো হিসাব পাওয়া যায়নি`
               : "আপনার Google Sheet-এ এখনো কোনো খাতার হিসাব সেভ করা হয়নি"}
           </p>
-          <p className="text-xs text-slate-500">
-            {query || selectedDate !== "all"
-              ? "অন্য তারিখ নির্বাচন করুন অথবা পার্টি ও সিরিয়াল নাম্বার লিখে দেখুন।"
-              : "হিসাব বোর্ড থেকে খাতার তথ্য যাচাই করে “Google Sheet-এ সেভ করুন” বাটনে ক্লিক করুন।"}
-          </p>
+          {relaxedMatchCount > 0 ? (
+            <div className="space-y-2">
+              <p className="text-xs text-amber-800">
+                বর্তমান ফিল্টার (
+                {selectedDate !== "all" ? `তারিখ: ${selectedDate}` : ""}
+                {selectedDate !== "all" && searchMode !== "all" ? ", " : ""}
+                {searchMode !== "all" ? `ধরন: ${searchMode === "party" ? "পার্টি" : searchMode === "serial" ? "সিরিয়াল" : "তারিখ"}` : ""}
+                )-এর বাইরে অন্য জায়গায় এই সার্চে তথ্য আছে!
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDate("all");
+                  setSearchMode("all");
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span>সব তারিখ ও সব ক্ষেত্রে খুঁজুন</span>
+              </button>
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500">
+              {query.trim() || selectedDate !== "all"
+                ? "অন্য তারিখ নির্বাচন করুন অথবা পার্টি, সিরিয়াল বা প্রোগ্রাম নাম্বার লিখে দেখুন।"
+                : "হিসাব বোর্ড থেকে খাতার তথ্য যাচাই করে “Google Sheet-এ সেভ করুন” বাটনে ক্লিক করুন।"}
+            </p>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
-          {groupedEntries.map((group) => {
+          {visibleEntries.map((group) => {
             const greyBal = greyBalanceMap.get(group.key);
             const draftProgramVal =
               programDrafts[group.key] !== undefined
@@ -941,6 +1304,18 @@ export const SheetSearchView: React.FC<SheetSearchViewProps> = ({
             </article>
             );
           })}
+
+          {groupedEntries.length > visibleEntries.length && (
+            <div className="pt-1 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((c) => c + SEARCH_PAGE_SIZE)}
+                className="min-h-[44px] px-5 py-2 text-xs font-semibold text-teal-900 bg-white hover:bg-teal-50 border border-teal-200 rounded-xl transition-colors cursor-pointer"
+              >
+                আরও দেখুন ({formatPlainNumber(groupedEntries.length - visibleEntries.length, digitMode)} টি বাকি)
+              </button>
+            </div>
+          )}
         </div>
       )}
 
