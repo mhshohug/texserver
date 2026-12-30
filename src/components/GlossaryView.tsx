@@ -1,11 +1,77 @@
-import React, { useState } from "react";
-import { BookOpen, CloudUpload, PenTool, Plus, Trash2, X } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  BookOpen,
+  Brain,
+  CheckCircle2,
+  CloudUpload,
+  Download,
+  FileJson,
+  Image as ImageIcon,
+  Loader2,
+  PenTool,
+  Plus,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import type {
   DigitMode,
   GlossaryCategory,
   LearningGlossary,
 } from "../types/ledger";
 import { formatPlainNumber } from "../utils/bengaliNumbers";
+
+interface MemorySummary {
+  correctionCount: number;
+  styleNoteCount: number;
+  digitGuideRuleCount: number;
+  referencePageCount: number;
+  trainingPairCount: number;
+  digitGuideRules: string[];
+  topDigitSwaps: Array<{ pair: string; count: number }>;
+  trainingPairs: Array<{
+    id: string;
+    label: string;
+    groundTruthPreview: string;
+    extractedRules: string[];
+    createdAt: string;
+  }>;
+}
+
+async function compressBrainImage(file: File, maxDim: number, quality: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("ছবি পড়া সম্ভব হয়নি।"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("বৈধ ছবি নির্বাচন করুন।"));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(String(reader.result));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 interface GlossaryViewProps {
   glossary: LearningGlossary;
@@ -44,6 +110,204 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
   const [newWord, setNewWord] = useState("");
 
   const [newStyleNote, setNewStyleNote] = useState("");
+
+  // AI Brain photo-pair & JSON/text training state
+  const [memorySummary, setMemorySummary] = useState<MemorySummary | null>(null);
+  const [trainLabel, setTrainLabel] = useState("");
+  const [origPhoto, setOrigPhoto] = useState<string | null>(null);
+  const [origCompact, setOrigCompact] = useState<string | null>(null);
+  const [markedPhoto, setMarkedPhoto] = useState<string | null>(null);
+  const [groundTruthText, setGroundTruthText] = useState("");
+  const [isTraining, setIsTraining] = useState(false);
+  const [trainMessage, setTrainMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [extractedPreview, setExtractedPreview] = useState<string[]>([]);
+
+  const origInputRef = useRef<HTMLInputElement>(null);
+  const markedInputRef = useRef<HTMLInputElement>(null);
+  const truthFileRef = useRef<HTMLInputElement>(null);
+  const importBrainRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    void fetch("/api/handwriting-memory")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) setMemorySummary(d as MemorySummary);
+      })
+      .catch(() => {
+        // Ignore
+      });
+  }, []);
+
+  const handleSelectOrigPhoto = async (file: File) => {
+    try {
+      setTrainMessage(null);
+      const [hiRes, compact] = await Promise.all([
+        compressBrainImage(file, 1920, 0.9),
+        compressBrainImage(file, 960, 0.72),
+      ]);
+      setOrigPhoto(hiRes);
+      setOrigCompact(compact);
+    } catch {
+      setTrainMessage({ type: "err", text: "আসল ছবিটি পড়া যায়নি।" });
+    }
+  };
+
+  const handleSelectMarkedPhoto = async (file: File) => {
+    try {
+      setTrainMessage(null);
+      const img = await compressBrainImage(file, 1920, 0.88);
+      setMarkedPhoto(img);
+    } catch {
+      setTrainMessage({ type: "err", text: "ঠিক করা ছবিটি পড়া যায়নি।" });
+    }
+  };
+
+  const handleGroundTruthFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      setGroundTruthText((prev) => (prev.trim() ? `${prev.trim()}\n\n${text}` : text));
+      setTrainMessage({ type: "ok", text: `“${file.name}” থেকে লেখা যুক্ত হয়েছে।` });
+    } catch {
+      setTrainMessage({ type: "err", text: "ফাইলটি পড়া যায়নি।" });
+    }
+  };
+
+  const handleTrainSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!origPhoto) {
+      setTrainMessage({ type: "err", text: "আগে ১ নম্বর ছবি (আসল খাতার ছবি) দিন।" });
+      return;
+    }
+    if (!markedPhoto && !groundTruthText.trim()) {
+      setTrainMessage({
+        type: "err",
+        text: "২ নম্বর ঠিক করা ছবি অথবা সঠিক লেখা/JSON—যেকোনো একটি দিন।",
+      });
+      return;
+    }
+    setIsTraining(true);
+    setTrainMessage(null);
+    setExtractedPreview([]);
+    try {
+      const res = await fetch("/api/train-ai-brain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          label: trainLabel.trim(),
+          originalImageBase64: origPhoto,
+          compactOriginalBase64: origCompact,
+          markedImageBase64: markedPhoto || undefined,
+          groundTruthText: groundTruthText.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "AI ট্রেনিং ব্যর্থ হয়েছে।");
+      }
+      if (data.summary) setMemorySummary(data.summary as MemorySummary);
+      const rules = Array.isArray(data.extractedRules) ? (data.extractedRules as string[]) : [];
+      setExtractedPreview(rules);
+      if (data.styleNote && typeof data.styleNote === "string") {
+        onAddStyleNote(data.styleNote);
+      }
+      // Also persist up to 5 concrete rules in glossary so they automatically back up to Google Sheet
+      rules.slice(0, 5).forEach((r) => onAddStyleNote(r));
+      setTrainLabel("");
+      setOrigPhoto(null);
+      setOrigCompact(null);
+      setMarkedPhoto(null);
+      setGroundTruthText("");
+      setTrainMessage({
+        type: "ok",
+        text: data.aiAnalyzed
+          ? `AI সফলভাবে শিখেছে ও সব API কী-এর শেয়ার্ড মেমোরিতে সেভ হয়েছে (${rules.length}টি নিয়ম)।`
+          : "সঠিক তথ্য মেমোরিতে সেভ হয়েছে (AI সাময়িক ব্যস্ত থাকায় বিশ্লেষণ পরে যুক্ত হবে)।",
+      });
+    } catch (err) {
+      setTrainMessage({
+        type: "err",
+        text: err instanceof Error ? err.message : "AI ট্রেনিং করতে সমস্যা হয়েছে।",
+      });
+    } finally {
+      setIsTraining(false);
+    }
+  };
+
+  const handleDeleteTrainingPair = async (id: string) => {
+    try {
+      const res = await fetch(`/api/handwriting-memory/pair/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        const data = (await res.json()) as MemorySummary;
+        setMemorySummary(data);
+      }
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleExportBrain = async () => {
+    try {
+      const res = await fetch("/api/handwriting-memory/export");
+      if (!res.ok) throw new Error();
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `khata-ai-brain-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setTrainMessage({ type: "ok", text: "AI ব্রেইন JSON ফাইল ডাউনলোড হয়েছে।" });
+    } catch {
+      setTrainMessage({ type: "err", text: "AI ব্রেইন ডাউনলোড করা যায়নি।" });
+    }
+  };
+
+  const handleImportBrainFile = async (file: File) => {
+    try {
+      setTrainMessage(null);
+      const text = await file.text();
+      let payload: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(text);
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          ("digitSwaps" in parsed || "digitGuideRules" in parsed || "trainingPairs" in parsed || "corrections" in parsed)
+        ) {
+          payload = { brainData: parsed };
+        } else {
+          payload = { rawText: text, label: file.name.replace(/\.[^.]+$/, "") };
+        }
+      } catch {
+        payload = { rawText: text, label: file.name.replace(/\.[^.]+$/, "") };
+      }
+
+      const res = await fetch("/api/handwriting-memory/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "ইমপোর্ট করা যায়নি।");
+      if (data.summary) setMemorySummary(data.summary as MemorySummary);
+      if (Array.isArray(data.styleNotes)) {
+        (data.styleNotes as string[]).slice(-5).forEach((s) => onAddStyleNote(s));
+      }
+      setTrainMessage({
+        type: "ok",
+        text: `“${file.name}” সফলভাবে AI মেমোরিতে ইমপোর্ট হয়েছে।`,
+      });
+    } catch (err) {
+      setTrainMessage({
+        type: "err",
+        text: err instanceof Error ? err.message : "ফাইল ইমপোর্ট করতে সমস্যা হয়েছে।",
+      });
+    }
+  };
 
   const handleRuleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,6 +392,306 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
           <span>শুধু শব্দকোষ Google Sheet-এ সেভ করুন</span>
         </button>
       </div>
+
+      {/* AI Brain Photo-Pair & JSON Training Section */}
+      <section className="bg-white border border-teal-200 rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Brain className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <h2 className="text-base font-bold text-slate-900 font-display">
+                AI ব্রেইন ও ফটো ট্রেনিং (ছবি + সঠিক উত্তর শিখান)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                ১ নম্বর ছবিতে আসল খাতার ছবি, আর ২ নম্বর ছবিতে ঠিক করা/মার্ক করা ছবি বা নিচে সঠিক সংখ্যা/JSON দিন — সব API কী এই শেখা মেমোরি ব্যবহার করে পরের স্ক্যানে আরও নির্ভুল পড়বে।
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleExportBrain()}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>ব্রেইন ব্যাকআপ (JSON)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => importBrainRef.current?.click()}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <FileJson className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>JSON ইমপোর্ট</span>
+            </button>
+            <input
+              ref={importBrainRef}
+              type="file"
+              accept=".json,.txt,.csv,application/json,text/plain,text/csv"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleImportBrainFile(f);
+                e.target.value = "";
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Memory Stats Strip */}
+        {memorySummary && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-3 py-2 bg-teal-50/60 border border-teal-100 rounded-xl text-xs text-teal-950">
+            <span>
+              ট্রেনিং ছবি: <strong className="font-mono">{memorySummary.trainingPairCount}</strong>
+            </span>
+            <span>
+              সংখ্যা/লেখার নিয়ম: <strong className="font-mono">{memorySummary.digitGuideRuleCount}</strong>
+            </span>
+            <span>
+              মোট সংশোধন: <strong className="font-mono">{memorySummary.correctionCount}</strong>
+            </span>
+            {memorySummary.topDigitSwaps.length > 0 && (
+              <span className="text-teal-900">
+                বেশি ভুল হওয়া অঙ্ক:{" "}
+                <span className="font-mono font-semibold">
+                  {memorySummary.topDigitSwaps
+                    .slice(0, 4)
+                    .map((s) => `${s.pair.replace("->", "→")}(${s.count})`)
+                    .join(", ")}
+                </span>
+              </span>
+            )}
+          </div>
+        )}
+
+        <form onSubmit={(e) => void handleTrainSubmit(e)} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Photo 1: Original */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700">
+                ১. আসল খাতার ছবি *
+              </label>
+              <button
+                type="button"
+                onClick={() => origInputRef.current?.click()}
+                className={`w-full min-h-[104px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-1.5 p-2 transition-colors cursor-pointer ${
+                  origPhoto
+                    ? "border-teal-400 bg-teal-50/40"
+                    : "border-slate-300 hover:border-teal-400 bg-slate-50/60"
+                }`}
+              >
+                {origPhoto ? (
+                  <div className="flex items-center gap-2.5 w-full">
+                    <img
+                      src={origPhoto}
+                      alt="আসল খাতার ছবি"
+                      className="w-16 h-16 object-cover rounded-lg border border-teal-200 shrink-0"
+                    />
+                    <span className="text-xs font-semibold text-teal-900 text-left">
+                      আসল ছবি যুক্ত হয়েছে (বদলাতে ট্যাপ করুন)
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <Upload className="w-5 h-5 text-slate-400" aria-hidden="true" />
+                    <span className="text-xs text-slate-600 font-medium">
+                      আসল ছবি আপলোড করুন
+                    </span>
+                  </>
+                )}
+              </button>
+              <input
+                ref={origInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleSelectOrigPhoto(f);
+                  e.target.value = "";
+                }}
+              />
+            </div>
+
+            {/* Photo 2: Corrected / Annotated */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700">
+                ২. ঠিক করা / মার্ক করা ছবি (ঐচ্ছিক)
+              </label>
+              <button
+                type="button"
+                onClick={() => markedInputRef.current?.click()}
+                className={`w-full min-h-[104px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-1.5 p-2 transition-colors cursor-pointer ${
+                  markedPhoto
+                    ? "border-teal-400 bg-teal-50/40"
+                    : "border-slate-300 hover:border-teal-400 bg-slate-50/60"
+                }`}
+              >
+                {markedPhoto ? (
+                  <div className="flex items-center gap-2.5 w-full">
+                    <img
+                      src={markedPhoto}
+                      alt="ঠিক করা ছবি"
+                      className="w-16 h-16 object-cover rounded-lg border border-teal-200 shrink-0"
+                    />
+                    <span className="text-xs font-semibold text-teal-900 text-left">
+                      ঠিক করা ছবি যুক্ত হয়েছে (বদলাতে ট্যাপ করুন)
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <ImageIcon className="w-5 h-5 text-slate-400" aria-hidden="true" />
+                    <span className="text-xs text-slate-600 font-medium">
+                      মার্ক করা / সঠিক ছবি দিন
+                    </span>
+                  </>
+                )}
+              </button>
+              <input
+                ref={markedInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleSelectMarkedPhoto(f);
+                  e.target.value = "";
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-5">
+              <label className="block text-xs text-slate-600 mb-1">
+                নাম / নোট (ঐচ্ছিক)
+              </label>
+              <input
+                type="text"
+                value={trainLabel}
+                onChange={(e) => setTrainLabel(e.target.value)}
+                placeholder="যেমন: সিরিয়াল 633 — ৪ ও ৮ চেনার উদাহরণ"
+                className="w-full min-h-[42px] px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-teal-600"
+              />
+            </div>
+            <div className="sm:col-span-7 flex items-end">
+              <button
+                type="button"
+                onClick={() => truthFileRef.current?.click()}
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl transition-colors cursor-pointer"
+              >
+                <FileJson className="w-4 h-4 text-teal-700" aria-hidden="true" />
+                <span>সঠিক JSON / CSV / TXT ফাইল থেকে লেখা লোড করুন</span>
+              </button>
+              <input
+                ref={truthFileRef}
+                type="file"
+                accept=".json,.txt,.csv,application/json,text/plain,text/csv"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleGroundTruthFile(f);
+                  e.target.value = "";
+                }}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-600 mb-1">
+              সঠিক লেখা / সংখ্যা / JSON পেস্ট করুন (২য় ছবি না দিলে এটি আবশ্যক)
+            </label>
+            <textarea
+              value={groundTruthText}
+              onChange={(e) => setGroundTruthText(e.target.value)}
+              rows={3}
+              placeholder={`উদাহরণ:\n১ম লাইন: পেস্ট 345 (আগে AI 845 পড়েছিল, বাংলা ৪ দেখতে 8-এর মতো)\n২য় লাইন: কালো 279 (৭ এর গোল বড়)\nঅথবা অন্য জায়গা থেকে স্ক্যান করা JSON পেস্ট করুন...`}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-teal-600 font-mono"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={isTraining}
+            className="min-h-[44px] w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+          >
+            {isTraining ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Brain className="w-4 h-4" aria-hidden="true" />
+            )}
+            <span>
+              {isTraining
+                ? "AI বিশ্লেষণ করে শিখছে..."
+                : "AI-কে শেখান ও মেমোরিতে সেভ করুন"}
+            </span>
+          </button>
+        </form>
+
+        {trainMessage && (
+          <div
+            className={`px-3.5 py-2.5 rounded-xl text-xs font-medium flex items-start gap-2 ${
+              trainMessage.type === "ok"
+                ? "bg-emerald-50 border border-emerald-200 text-emerald-900"
+                : "bg-red-50 border border-red-200 text-red-800"
+            }`}
+          >
+            {trainMessage.type === "ok" && (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" aria-hidden="true" />
+            )}
+            <span>{trainMessage.text}</span>
+          </div>
+        )}
+
+        {extractedPreview.length > 0 && (
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+            <p className="text-xs font-semibold text-slate-800">
+              AI নতুন যে নিয়মগুলো শিখেছে:
+            </p>
+            <ul className="list-disc pl-4 space-y-0.5 text-xs text-slate-700">
+              {extractedPreview.map((r, idx) => (
+                <li key={idx}>{r}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {memorySummary && memorySummary.trainingPairs.length > 0 && (
+          <div className="pt-2 border-t border-slate-100 space-y-2">
+            <h3 className="text-xs font-semibold text-slate-800">
+              সংরক্ষিত ট্রেনিং উদাহরণ ({memorySummary.trainingPairs.length}/3)
+            </h3>
+            <div className="space-y-1.5">
+              {memorySummary.trainingPairs.map((tp) => (
+                <div
+                  key={tp.id}
+                  className="flex items-start justify-between gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-semibold text-slate-900">{tp.label}</div>
+                    {tp.extractedRules.length > 0 ? (
+                      <div className="text-slate-600 break-words">
+                        {tp.extractedRules.slice(0, 2).join(" • ")}
+                      </div>
+                    ) : (
+                      <div className="text-slate-500 truncate">{tp.groundTruthPreview}</div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteTrainingPair(tp.id)}
+                    aria-label="ট্রেনিং উদাহরণ মুছুন"
+                    className="min-h-[32px] min-w-[32px] flex items-center justify-center text-slate-400 hover:text-red-600 rounded-lg cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* Add Known Words Directly to Vocabulary */}
       <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">

@@ -30,11 +30,23 @@ interface MemoryReferencePage {
   updatedAt: string;
 }
 
+interface MemoryTrainingPair {
+  id: string;
+  label: string;
+  mimeType: string;
+  base64Data: string;
+  groundTruthText: string;
+  extractedRules: string[];
+  createdAt: string;
+}
+
 interface SharedHandwritingMemory {
   digitSwaps: Record<string, number>;
+  digitGuideRules: string[];
   corrections: MemoryCorrectionEntry[];
   styleNotes: string[];
   referencePages: MemoryReferencePage[];
+  trainingPairs: MemoryTrainingPair[];
 }
 
 const MEMORY_DIR = path.resolve(process.cwd(), "data");
@@ -43,9 +55,11 @@ const MEMORY_FILE = path.join(MEMORY_DIR, "handwriting-memory.json");
 function createEmptyMemory(): SharedHandwritingMemory {
   return {
     digitSwaps: {},
+    digitGuideRules: [],
     corrections: [],
     styleNotes: [],
     referencePages: [],
+    trainingPairs: [],
   };
 }
 
@@ -59,10 +73,16 @@ function loadHandwritingMemory(): SharedHandwritingMemory {
         parsed.digitSwaps && typeof parsed.digitSwaps === "object"
           ? parsed.digitSwaps
           : {},
+      digitGuideRules: Array.isArray(parsed.digitGuideRules)
+        ? parsed.digitGuideRules.slice(-60)
+        : [],
       corrections: Array.isArray(parsed.corrections) ? parsed.corrections : [],
       styleNotes: Array.isArray(parsed.styleNotes) ? parsed.styleNotes : [],
       referencePages: Array.isArray(parsed.referencePages)
         ? parsed.referencePages.slice(-2)
+        : [],
+      trainingPairs: Array.isArray(parsed.trainingPairs)
+        ? parsed.trainingPairs.slice(-3)
         : [],
     };
   } catch {
@@ -233,6 +253,14 @@ function buildSharedDigitAndMemoryBlock(): string {
     .join("\n");
 
   const parts: string[] = [];
+  const guideRules = (sharedMemory.digitGuideRules || []).slice(-35);
+  if (guideRules.length > 0) {
+    parts.push(
+      `OWNER-TAUGHT AI BRAIN RULES (HIGHEST PRIORITY — LEARNED FROM VERIFIED PHOTO PAIRS & GROUND-TRUTH JSON):\n${guideRules
+        .map((r) => `- ${r}`)
+        .join("\n")}`
+    );
+  }
   if (swapLines) {
     parts.push(
       `VERIFIED RECURRING DIGIT MISTAKES OF THIS WRITER (SHARED ACROSS ALL API KEYS):\n${swapLines}`
@@ -250,6 +278,54 @@ function buildSharedDigitAndMemoryBlock(): string {
   }
   return parts.join("\n\n");
 }
+
+function addUniqueStrings(target: string[], incoming: string[], maxLen: number): string[] {
+  const next = [...target];
+  for (const item of incoming) {
+    const clean = String(item || "").trim();
+    if (clean && !next.includes(clean)) {
+      next.push(clean);
+    }
+  }
+  return next.length > maxLen ? next.slice(-maxLen) : next;
+}
+
+const TRAIN_BRAIN_SCHEMA = {
+  type: "object",
+  properties: {
+    digitRules: {
+      type: "array",
+      description:
+        "Specific, actionable rules in Bengali describing EXACTLY how this writer draws Bengali digits (০-৯) compared to the ground truth (e.g. which digit looks like another).",
+      items: { type: "string" },
+    },
+    wordRules: {
+      type: "array",
+      description:
+        "Specific rules in Bengali describing how this writer forms Bengali letters, matra, kar-signs, or conjuncts.",
+      items: { type: "string" },
+    },
+    styleNote: {
+      type: "string",
+      description: "1 concise Bengali summary sentence of this writer's overall handwriting habit.",
+    },
+    corrections: {
+      type: "array",
+      description: "Concrete pairs extracted from comparing the image(s) and ground truth.",
+      items: {
+        type: "object",
+        properties: {
+          category: { type: "string" },
+          from: { type: "string" },
+          to: { type: "string" },
+          note: { type: "string" },
+        },
+        required: ["category", "from", "to"],
+      },
+    },
+  },
+  required: ["digitRules", "wordRules", "styleNote"],
+};
 
 interface ModelConfig {
   id: "gemini-4-hydrogen" | "gemini-helium" | "gemini-3.5-flash-lite";
@@ -854,6 +930,8 @@ async function runVisionWithPool(params: {
   schema: Record<string, unknown>;
   thinkingLevelOverride?: "low" | "medium" | "high";
   referencePages?: MemoryReferencePage[];
+  trainingPairs?: MemoryTrainingPair[];
+  extraImages?: Array<{ label: string; mimeType: string; base64Data: string }>;
 }): Promise<{ ok: true; data: unknown } | { ok: false; status: number; error: string }> {
   const apiKeys = collectApiKeys();
   if (apiKeys.length === 0) {
@@ -877,35 +955,85 @@ async function runVisionWithPool(params: {
   let lastErrorMessage = "ছবি বিশ্লেষণ করতে সমস্যা হয়েছে।";
   const triedPairs = new Set<string>();
 
-  // Build multimodal input with optional fenced reference pages so ALL API keys learn visually from past corrections
+  // Build multimodal input with up to 2 fenced visual examples (explicit trainingPairs prioritized first)
   const contentBlocks: Array<
     | { type: "image"; mime_type: string; data: string }
     | { type: "text"; text: string }
   > = [];
 
-  if (params.referencePages && params.referencePages.length > 0) {
-    params.referencePages.forEach((ref, idx) => {
+  let attachedCount = 0;
+  if (params.trainingPairs && params.trainingPairs.length > 0) {
+    const latestPairs = params.trainingPairs.slice(-2);
+    for (let i = 0; i < latestPairs.length && attachedCount < 2; i++) {
+      const tp = latestPairs[i];
+      const gtSnippet = tp.groundTruthText
+        ? tp.groundTruthText.slice(0, 1200)
+        : tp.extractedRules.join(" ; ");
       contentBlocks.push({
         type: "text",
-        text: `[REFERENCE EXAMPLE #${idx + 1} — DO NOT EXTRACT ROWS FROM THIS IMAGE! Use ONLY to calibrate how THIS writer writes Bengali digits (০-৯) and letters. Verified owner corrections on this page: ${ref.correctionsSummary.join(" ; ")}]`,
+        text: `[OWNER-VERIFIED TRAINING EXAMPLE #${attachedCount + 1} (${tp.label || "khata"}) — DO NOT EXTRACT ROWS FROM THIS IMAGE! Study ONLY how this writer draws Bengali digits (০-৯) and letters. Verified Ground Truth / Rules: ${gtSnippet}]`,
+      });
+      contentBlocks.push({
+        type: "image",
+        mime_type: tp.mimeType,
+        data: tp.base64Data,
+      });
+      attachedCount += 1;
+    }
+  }
+
+  if (params.referencePages && params.referencePages.length > 0 && attachedCount < 2) {
+    for (let i = params.referencePages.length - 1; i >= 0 && attachedCount < 2; i--) {
+      const ref = params.referencePages[i];
+      contentBlocks.push({
+        type: "text",
+        text: `[REFERENCE EXAMPLE #${attachedCount + 1} — DO NOT EXTRACT ROWS FROM THIS IMAGE! Use ONLY to calibrate how THIS writer writes Bengali digits (০-৯) and letters. Verified owner corrections on this page: ${ref.correctionsSummary.join(" ; ")}]`,
       });
       contentBlocks.push({
         type: "image",
         mime_type: ref.mimeType,
         data: ref.base64Data,
       });
-    });
+      attachedCount += 1;
+    }
+  }
+
+  if (attachedCount > 0) {
     contentBlocks.push({
       type: "text",
-      text: "[TARGET PAGE TO EXTRACT NOW — Extract ALL rows, words, and numbers STRICTLY from THIS final high-resolution image only!]",
+      text: "[TARGET PAGE TO EXTRACT NOW — Extract ALL rows, words, and numbers STRICTLY from this next high-resolution image only!]",
     });
   }
 
-  contentBlocks.push({
-    type: "image",
-    mime_type: params.mimeType,
-    data: params.base64Data,
-  });
+  if (params.extraImages && params.extraImages.length > 0) {
+    contentBlocks.push({
+      type: "text",
+      text: "[IMAGE 1 — ACTUAL ORIGINAL KHATA PHOTO]",
+    });
+    contentBlocks.push({
+      type: "image",
+      mime_type: params.mimeType,
+      data: params.base64Data,
+    });
+    params.extraImages.forEach((ex, idx) => {
+      contentBlocks.push({
+        type: "text",
+        text: `[IMAGE ${idx + 2} — ${ex.label}]`,
+      });
+      contentBlocks.push({
+        type: "image",
+        mime_type: ex.mimeType,
+        data: ex.base64Data,
+      });
+    });
+  } else {
+    contentBlocks.push({
+      type: "image",
+      mime_type: params.mimeType,
+      data: params.base64Data,
+    });
+  }
+
   contentBlocks.push({
     type: "text",
     text: params.promptText,
@@ -1052,16 +1180,285 @@ app.get("/api/ai-status", (_req, res) => {
   });
 });
 
-app.get("/api/handwriting-memory", (_req, res) => {
-  res.json({
+function buildMemorySummaryPayload() {
+  return {
     correctionCount: sharedMemory.corrections.length,
     styleNoteCount: sharedMemory.styleNotes.length,
+    digitGuideRuleCount: sharedMemory.digitGuideRules.length,
     referencePageCount: sharedMemory.referencePages.length,
+    trainingPairCount: sharedMemory.trainingPairs.length,
+    digitGuideRules: sharedMemory.digitGuideRules.slice(-20),
     topDigitSwaps: Object.entries(sharedMemory.digitSwaps)
       .sort((a, b) => b[1] - a[1])
-      .slice(0, 10)
+      .slice(0, 12)
       .map(([pair, count]) => ({ pair, count })),
-  });
+    trainingPairs: sharedMemory.trainingPairs.map((tp) => ({
+      id: tp.id,
+      label: tp.label,
+      groundTruthPreview: tp.groundTruthText.slice(0, 180),
+      extractedRules: tp.extractedRules,
+      createdAt: tp.createdAt,
+    })),
+  };
+}
+
+function parseDataUrlImage(input: unknown): { mimeType: string; base64Data: string } | null {
+  if (typeof input !== "string" || !input.trim()) return null;
+  const m = input.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!m) return null;
+  return { mimeType: m[1], base64Data: m[2] };
+}
+
+app.get("/api/handwriting-memory", (_req, res) => {
+  res.json(buildMemorySummaryPayload());
+});
+
+app.get("/api/handwriting-memory/export", (_req, res) => {
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="khata-ai-brain-${new Date().toISOString().slice(0, 10)}.json"`
+  );
+  res.send(JSON.stringify(sharedMemory));
+});
+
+app.delete("/api/handwriting-memory/pair/:id", (req, res) => {
+  const id = String(req.params.id || "").trim();
+  sharedMemory.trainingPairs = sharedMemory.trainingPairs.filter((p) => p.id !== id);
+  saveHandwritingMemory();
+  res.json(buildMemorySummaryPayload());
+});
+
+app.post("/api/handwriting-memory/import", (req, res) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawData = body.brainData;
+    const rawText = typeof body.rawText === "string" ? body.rawText.trim() : "";
+
+    if (rawData && typeof rawData === "object") {
+      const obj = rawData as Partial<SharedHandwritingMemory>;
+      if (obj.digitSwaps && typeof obj.digitSwaps === "object") {
+        for (const [k, v] of Object.entries(obj.digitSwaps)) {
+          if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+            sharedMemory.digitSwaps[k] = (sharedMemory.digitSwaps[k] || 0) + Math.round(v);
+          }
+        }
+      }
+      if (Array.isArray(obj.digitGuideRules)) {
+        sharedMemory.digitGuideRules = addUniqueStrings(
+          sharedMemory.digitGuideRules,
+          obj.digitGuideRules.map(String),
+          60
+        );
+      }
+      if (Array.isArray(obj.styleNotes)) {
+        sharedMemory.styleNotes = addUniqueStrings(
+          sharedMemory.styleNotes,
+          obj.styleNotes.map(String),
+          30
+        );
+      }
+      if (Array.isArray(obj.corrections)) {
+        for (const c of obj.corrections.slice(-100)) {
+          if (c && typeof c === "object" && c.from && c.to) {
+            recordMemoryCorrection({
+              category: String(c.category || "word"),
+              from: String(c.from),
+              to: String(c.to),
+              handwritingNote: c.handwritingNote ? String(c.handwritingNote) : undefined,
+            });
+          }
+        }
+      }
+      if (Array.isArray(obj.trainingPairs)) {
+        for (const tp of obj.trainingPairs.slice(-3)) {
+          if (tp && typeof tp === "object" && tp.base64Data && tp.mimeType) {
+            if (!sharedMemory.trainingPairs.some((x) => x.id === tp.id)) {
+              sharedMemory.trainingPairs.push({
+                id: String(tp.id || `tp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+                label: String(tp.label || "Imported example"),
+                mimeType: String(tp.mimeType),
+                base64Data: String(tp.base64Data),
+                groundTruthText: String(tp.groundTruthText || "").slice(0, 4000),
+                extractedRules: Array.isArray(tp.extractedRules)
+                  ? tp.extractedRules.map(String).slice(0, 12)
+                  : [],
+                createdAt: String(tp.createdAt || new Date().toISOString()),
+              });
+            }
+          }
+        }
+        if (sharedMemory.trainingPairs.length > 3) {
+          sharedMemory.trainingPairs = sharedMemory.trainingPairs.slice(-3);
+        }
+      }
+      saveHandwritingMemory();
+      return res.json({
+        ok: true,
+        summary: buildMemorySummaryPayload(),
+        styleNotes: sharedMemory.styleNotes,
+        digitGuideRules: sharedMemory.digitGuideRules,
+      });
+    }
+
+    if (rawText) {
+      const label = typeof body.label === "string" && body.label.trim() ? body.label.trim() : "JSON/Text নোট";
+      sharedMemory.digitGuideRules = addUniqueStrings(
+        sharedMemory.digitGuideRules,
+        [`[${label}] ${rawText.slice(0, 500)}`],
+        60
+      );
+      saveHandwritingMemory();
+      return res.json({
+        ok: true,
+        summary: buildMemorySummaryPayload(),
+        styleNotes: sharedMemory.styleNotes,
+        digitGuideRules: sharedMemory.digitGuideRules,
+      });
+    }
+
+    return res.status(400).json({ error: "কোনো বৈধ JSON বা মেমোরি ডেটা পাওয়া যায়নি।" });
+  } catch (err) {
+    console.error("Memory import error:", err);
+    return res.status(400).json({ error: "ফাইলটি পড়া যায়নি। সঠিক JSON ফাইল দিন।" });
+  }
+});
+
+app.post("/api/train-ai-brain", async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const label = String(body.label || "").trim() || `ট্রেনিং ${new Date().toLocaleDateString("en-GB")}`;
+    const groundTruthText = String(body.groundTruthText || "").trim().slice(0, 5000);
+
+    const origImg = parseDataUrlImage(body.originalImageBase64);
+    const refCompactImg = parseDataUrlImage(body.compactOriginalBase64) || origImg;
+    const markedImg = parseDataUrlImage(body.markedImageBase64);
+
+    if (!origImg) {
+      return res.status(400).json({
+        error: "অনুগ্রহ করে ১ নম্বর ছবি (আসল খাতার ছবি) আপলোড করুন।",
+      });
+    }
+    if (!markedImg && !groundTruthText) {
+      return res.status(400).json({
+        error: "২ নম্বর ঠিক করা ছবি অথবা সঠিক লেখা/JSON—অন্তত যেকোনো একটি দিন।",
+      });
+    }
+
+    const extraImages: Array<{ label: string; mimeType: string; base64Data: string }> = [];
+    if (markedImg) {
+      extraImages.push({
+        label: "USER-CORRECTED / ANNOTATED IMAGE showing the exact real digits and words corresponding to IMAGE 1",
+        mimeType: markedImg.mimeType,
+        base64Data: markedImg.base64Data,
+      });
+    }
+
+    const promptText = `তুমি এই লেখকের ব্যক্তিগত বাংলা হাতের লেখা বিশ্লেষক।
+- ছবি ১ (IMAGE 1) হলো আসল হাতে লেখা খাতার ছবি।
+${markedImg ? "- ছবি ২ (IMAGE 2) হলো ব্যবহারকারীর ঠিক করে দেওয়া / মার্ক করা ছবি যেখানে আসল সংখ্যা ও লেখা স্পষ্ট করা আছে।\n" : ""}${groundTruthText ? `- ব্যবহারকারীর দেওয়া আসল সঠিক লেখা / JSON / নোট:\n"""\n${groundTruthText}\n"""\n` : ""}
+ছবি ১-এর প্রতিটি বাংলা সংখ্যা (০-৯) ও বাংলা অক্ষর খুব সূক্ষ্মভাবে দেখে ব্যবহারকারীর দেওয়া সঠিক উত্তরের সাথে মেলাও।
+১) কোন সংখ্যা (বিশেষ করে ০-৯: যেমন ৪, ৭, ৮, ৩, ৬, ১, ২, ৫, ৯) দেখতে কেমন এবং কীভাবে লিখলে অন্য সংখ্যার সাথে গুলিয়ে যায় তার নির্দিষ্ট, কার্যকর নিয়ম digitRules-এ লেখো।
+২) বাংলা বর্ণ, কার-চিহ্ন, মাত্রা বা যুক্তাক্ষরের নির্দিষ্ট নিয়ম wordRules-এ লেখো।
+৩) ভুল→সঠিক জোড়া থাকলে corrections-এ লেখো।
+৪) সংক্ষেপে ১ বাক্যে লেখকের সার্বিক লেখার ধরন styleNote-এ লেখো।`;
+
+    let extractedRules: string[] = [];
+    let styleNote = "";
+
+    const result = await runVisionWithPool({
+      systemInstruction:
+        "You are an expert Bengali handwriting teacher extracting reusable digit (০-৯) and Bengali letter recognition rules by comparing an original khata photo against the owner's verified ground truth (annotated photo and/or text/JSON). Write concise, concrete Bengali rules.",
+      promptText,
+      mimeType: origImg.mimeType,
+      base64Data: origImg.base64Data,
+      extraImages,
+      schema: TRAIN_BRAIN_SCHEMA,
+      thinkingLevelOverride: "high",
+    });
+
+    if (result.ok && result.data && typeof result.data === "object") {
+      const parsed = result.data as {
+        digitRules?: string[];
+        wordRules?: string[];
+        styleNote?: string;
+        corrections?: Array<{ category?: string; from?: string; to?: string; note?: string }>;
+      };
+      const dRules = Array.isArray(parsed.digitRules)
+        ? parsed.digitRules.map((s) => String(s || "").trim()).filter(Boolean)
+        : [];
+      const wRules = Array.isArray(parsed.wordRules)
+        ? parsed.wordRules.map((s) => String(s || "").trim()).filter(Boolean)
+        : [];
+      extractedRules = [...dRules, ...wRules].slice(0, 12);
+      styleNote = typeof parsed.styleNote === "string" ? parsed.styleNote.trim() : "";
+
+      if (extractedRules.length > 0) {
+        sharedMemory.digitGuideRules = addUniqueStrings(
+          sharedMemory.digitGuideRules,
+          extractedRules,
+          60
+        );
+      }
+      if (styleNote) {
+        sharedMemory.styleNotes = addUniqueStrings(
+          sharedMemory.styleNotes,
+          [styleNote],
+          30
+        );
+      }
+      if (Array.isArray(parsed.corrections)) {
+        for (const c of parsed.corrections) {
+          if (c?.from && c?.to) {
+            recordMemoryCorrection({
+              category: String(c.category || "digit"),
+              from: String(c.from),
+              to: String(c.to),
+              handwritingNote: c.note ? String(c.note) : undefined,
+            });
+          }
+        }
+      }
+    } else if (groundTruthText) {
+      // Fallback: still store the ground-truth text directly even if AI call hit temporary limit
+      extractedRules = [`[${label}] ${groundTruthText.slice(0, 300)}`];
+      sharedMemory.digitGuideRules = addUniqueStrings(
+        sharedMemory.digitGuideRules,
+        extractedRules,
+        60
+      );
+    }
+
+    // Store compact original image pair (never exceeds 700 KB) for visual few-shot calibration across ALL API keys
+    if (refCompactImg && refCompactImg.base64Data.length < 700_000) {
+      const pair: MemoryTrainingPair = {
+        id: `tp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        label,
+        mimeType: refCompactImg.mimeType,
+        base64Data: refCompactImg.base64Data,
+        groundTruthText: groundTruthText || extractedRules.join(" ; "),
+        extractedRules,
+        createdAt: new Date().toISOString(),
+      };
+      sharedMemory.trainingPairs.push(pair);
+      if (sharedMemory.trainingPairs.length > 3) {
+        sharedMemory.trainingPairs = sharedMemory.trainingPairs.slice(-3);
+      }
+    }
+
+    saveHandwritingMemory();
+
+    return res.json({
+      ok: true,
+      extractedRules,
+      styleNote,
+      aiAnalyzed: result.ok,
+      summary: buildMemorySummaryPayload(),
+    });
+  } catch (err: unknown) {
+    console.error("Train AI brain error:", err);
+    return res.status(500).json({ error: "AI ট্রেনিং সেভ করতে সমস্যা হয়েছে।" });
+  }
 });
 
 app.post("/api/analyze-ledger", async (req, res) => {
@@ -1080,6 +1477,7 @@ app.post("/api/analyze-ledger", async (req, res) => {
       mimeType: img.mimeType,
       base64Data: img.base64Data,
       schema: LEDGER_SCHEMA,
+      trainingPairs: sharedMemory.trainingPairs,
       referencePages: sharedMemory.referencePages,
     });
 
